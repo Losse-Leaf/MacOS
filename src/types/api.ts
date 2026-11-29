@@ -178,6 +178,9 @@ export interface UpdateEntryPayload {
 export interface Transaction {
   id: number
   amount: number
+  currency?: string
+  original_amount?: number
+  exchange_rate?: number
   type: 'expense' | 'income' | string
   category: string
   title: string
@@ -204,6 +207,9 @@ export interface Transaction {
 
 export interface CreateTransactionPayload {
   amount: number
+  currency?: string
+  original_amount?: number
+  exchange_rate?: number
   type: string
   category: string
   title: string
@@ -229,7 +235,15 @@ export interface TransactionSummary {
   total_income: number
   balance: number
   category_breakdown: Record<string, number>
+  foreign_currency_breakdown?: Record<string, number>
   count: number
+}
+
+export interface ExchangeRatesResponse {
+  base: string
+  rates: Record<string, number>
+  source?: string
+  updated_at?: string
 }
 
 export interface CreditChannel {

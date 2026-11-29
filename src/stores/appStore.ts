@@ -25,15 +25,17 @@ import type {
   TrustedDevice,
   Wish,
 } from '../types/api'
+import { DEFAULT_RATES_TO_CNY } from '../utils/currency'
 import { beijingDateParts, normalizeCategory } from '../utils/format'
 
-export type AppSpace = 'journal' | 'gallery' | 'ledger' | 'wishlist' | 'settings'
+export type AppSpace = 'overview' | 'journal' | 'gallery' | 'ledger' | 'wishlist' | 'settings'
 export type JournalFilter = 'all' | 'daily' | 'private' | 'on_this_day'
 export type GalleryFilter = 'all' | EntryCategory
 export type LedgerTab = 'transactions' | 'installments'
 export type LedgerDisplayMode = 'grouped' | 'table'
 
 const THEME_STORAGE_KEY = 'looseleaf_desktop_theme_v1'
+const RATES_STORAGE_KEY = 'looseleaf_desktop_rates_v1'
 const DEFAULT_EXPENSE_CATS = ['餐饮', '交通', '购物', '居家', '订阅', '娱乐', '医疗', '学习', '其他']
 const DEFAULT_INCOME_CATS = ['工资', '副业', '理财', '退款', '其他']
 const DEFAULT_PAYMENTS = ['微信支付', '支付宝', '银行卡', '信用卡', '现金', '其他']
@@ -64,7 +66,7 @@ export const appStore = reactive({
   accountEmail: '',
 
   themeMode: 'system' as ThemeMode,
-  activeSpace: 'journal' as AppSpace,
+  activeSpace: 'overview' as AppSpace,
   sidebarCollapsed: false,
   journalFilter: 'all' as JournalFilter,
   galleryCategory: 'all' as GalleryFilter,
@@ -99,6 +101,10 @@ export const appStore = reactive({
   expenseCategories: [...DEFAULT_EXPENSE_CATS],
   incomeCategories: [...DEFAULT_INCOME_CATS],
   paymentMethods: [...DEFAULT_PAYMENTS],
+  exchangeRates: { ...DEFAULT_RATES_TO_CNY } as Record<string, number>,
+  exchangeRatesUpdatedAt: '' as string,
+  exchangeRatesSource: 'fallback' as string,
+  isRefreshingRates: false,
 
   siteConfig: {
     site_name: '散页 · Loose-Leaf',
@@ -373,6 +379,24 @@ export async function bootstrapApp() {
   }
   applyDocumentTheme(appStore.themeMode)
 
+  try {
+    const cachedRatesRaw = localStorage.getItem(RATES_STORAGE_KEY)
+    if (cachedRatesRaw) {
+      const parsed = JSON.parse(cachedRatesRaw) as {
+        rates?: Record<string, number>
+        updated_at?: string
+        source?: string
+      }
+      if (parsed?.rates && typeof parsed.rates === 'object') {
+        appStore.exchangeRates = { ...DEFAULT_RATES_TO_CNY, ...parsed.rates, CNY: 1.0 }
+        appStore.exchangeRatesUpdatedAt = parsed.updated_at ?? ''
+        appStore.exchangeRatesSource = parsed.source ?? 'cache'
+      }
+    }
+  } catch {
+    // ignore corrupted local rate cache
+  }
+
   const creds = await loadCredentials()
   appStore.hubUrl = normalizeHubUrl(creds.hub_url || DEFAULT_HUB_URL)
   appStore.deviceToken = creds.device_token?.trim() ?? ''
@@ -524,6 +548,7 @@ export async function refreshAll(silent = false) {
       channelsRes,
       plansRes,
       wishesRes,
+      ratesRes,
     ] = await Promise.allSettled([
       api.fetchSiteConfig(),
       api.fetchCuratorProfile(),
@@ -536,6 +561,7 @@ export async function refreshAll(silent = false) {
       api.fetchCreditChannels(),
       api.fetchInstallmentPlans(),
       api.fetchAllWishes(),
+      api.fetchExchangeRates(),
     ])
 
     if (cfgRes.status === 'fulfilled') appStore.siteConfig = cfgRes.value
@@ -571,6 +597,23 @@ export async function refreshAll(silent = false) {
     }
     if (wishesRes.status === 'fulfilled') {
       appStore.wishes = wishesRes.value
+    }
+    if (ratesRes.status === 'fulfilled' && ratesRes.value?.rates) {
+      appStore.exchangeRates = { ...DEFAULT_RATES_TO_CNY, ...ratesRes.value.rates, CNY: 1.0 }
+      appStore.exchangeRatesUpdatedAt = ratesRes.value.updated_at ?? ''
+      appStore.exchangeRatesSource = ratesRes.value.source ?? 'live'
+      try {
+        localStorage.setItem(
+          RATES_STORAGE_KEY,
+          JSON.stringify({
+            rates: appStore.exchangeRates,
+            updated_at: appStore.exchangeRatesUpdatedAt,
+            source: appStore.exchangeRatesSource,
+          }),
+        )
+      } catch {
+        // ignore storage quota error
+      }
     }
 
     if (appStore.activeSpace === 'journal') {
@@ -628,6 +671,37 @@ export async function refreshMonthlySummary(year: number, month: number) {
   } catch {
     // keep prior summary
   }
+}
+
+export async function refreshExchangeRates(force = true) {
+  if (appStore.isRefreshingRates) return
+  appStore.isRefreshingRates = true
+  try {
+    const res = await api.fetchExchangeRates(force)
+    if (res?.rates) {
+      appStore.exchangeRates = { ...DEFAULT_RATES_TO_CNY, ...res.rates, CNY: 1.0 }
+      appStore.exchangeRatesUpdatedAt = res.updated_at ?? ''
+      appStore.exchangeRatesSource = res.source ?? 'live'
+      localStorage.setItem(
+        RATES_STORAGE_KEY,
+        JSON.stringify({
+          rates: appStore.exchangeRates,
+          updated_at: appStore.exchangeRatesUpdatedAt,
+          source: appStore.exchangeRatesSource,
+        }),
+      )
+      showToast('已更新实时参考汇率')
+    }
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : '汇率刷新失败，继续使用缓存汇率', true)
+  } finally {
+    appStore.isRefreshingRates = false
+  }
+}
+
+export async function openLedgerMonth(year: number, month: number) {
+  selectSpace('ledger', { ledgerTab: 'transactions' })
+  await refreshMonthlySummary(year, month)
 }
 
 export async function refreshTrustedDevices() {

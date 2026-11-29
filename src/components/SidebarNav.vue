@@ -7,6 +7,7 @@ import {
   CreditCard,
   Film,
   Image as ImageIcon,
+  LayoutDashboard,
   Map as MapIcon,
   Monitor,
   Moon,
@@ -30,7 +31,7 @@ import {
 } from '../stores/appStore'
 import type { EntryCategory, ThemeMode } from '../types/api'
 import { updaterState } from '../services/updater'
-import { beijingDateParts, formatEditorialDateBadge } from '../utils/format'
+import { beijingDateParts, formatEditorialDateBadge, formatYuan } from '../utils/format'
 
 const todayStamp = computed(() => {
   const parts = beijingDateParts()
@@ -122,8 +123,19 @@ function themeLabel(mode: ThemeMode): string {
     </div>
 
     <nav class="flex-1 overflow-y-auto paper-scroll flex flex-col gap-5 px-0.5">
-      <!-- 四大核心空间 -->
+      <!-- 核心空间 -->
       <section class="flex flex-col gap-1">
+        <button
+          type="button"
+          class="space-item"
+          :class="appStore.activeSpace === 'overview' ? 'space-item-active' : 'space-item-idle'"
+          @click="selectSpace('overview')"
+        >
+          <LayoutDashboard class="w-4 h-4 shrink-0" :class="appStore.activeSpace === 'overview' ? 'text-[var(--accent-warm)]' : 'text-[var(--ink-secondary)]'" />
+          <span class="flex-1 text-left">数据大盘</span>
+          <kbd class="font-mono-tabular text-[10px] text-[var(--ink-muted)]">⌘1</kbd>
+        </button>
+
         <button
           type="button"
           class="space-item"
@@ -198,6 +210,21 @@ function themeLabel(mode: ThemeMode): string {
         </button>
       </section>
     </nav>
+
+    <!-- 本月实时支出微卡 -->
+    <button
+      type="button"
+      class="mt-2 px-3 py-2.5 rounded-xl bg-[var(--paper-subtle)]/85 border border-[var(--border-subtle)] hover:border-[var(--border-divider)] text-left transition-colors cursor-pointer"
+      @click="selectSpace('ledger')"
+    >
+      <div class="flex items-center justify-between text-[10.5px] text-[var(--ink-muted)]">
+        <span>{{ appStore.selectedLedgerMonth }}月累计支出</span>
+        <span class="font-mono-tabular">结余 {{ formatYuan(appStore.transactionSummary.balance, false) }}</span>
+      </div>
+      <div class="font-mono-tabular text-[14.5px] font-semibold text-[var(--ink-primary)] mt-0.5">
+        {{ formatYuan(appStore.transactionSummary.total_expense) }}
+      </div>
+    </button>
 
     <!-- 底栏主理人 + 主题 + 设置 -->
     <div class="shrink-0 pt-2.5 mt-2 border-t border-[var(--border-subtle)] flex items-center gap-1.5 px-1">

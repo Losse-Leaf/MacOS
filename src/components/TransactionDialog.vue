@@ -1,8 +1,19 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { Check, X } from 'lucide-vue-next'
+import { Check, RotateCcw, X } from 'lucide-vue-next'
 import { api } from '../services/api'
 import { appStore, refreshAll, refreshMonthlySummary, showToast } from '../stores/appStore'
+import {
+  ALL_CURRENCIES,
+  computeExchangeRate,
+  convertToCnyCents,
+  formatEditableCurrencyAmount,
+  formatRate,
+  isForeignCurrency,
+  lookupRateToCny,
+  normalizeCurrency,
+  roundRate6,
+} from '../utils/currency'
 import {
   attachDialogLightDismiss,
   closeDialogAnimated,
@@ -13,7 +24,10 @@ import {
 
 const dialogRef = ref<HTMLDialogElement | null>(null)
 const txType = ref<'expense' | 'income'>('expense')
+const currencyCode = ref('CNY')
 const amountText = ref('')
+const cnyAmountText = ref('')
+const rateText = ref('1')
 const titleInput = ref('')
 const category = ref('')
 const paymentMethod = ref('')
@@ -31,6 +45,8 @@ let cleanupLightDismiss: (() => void) | null = null
 
 const isEditing = computed(() => Boolean(appStore.transactionModal.editing))
 const isInstallmentRepay = computed(() => appStore.transactionModal.editing?.source === 'installment_repay')
+const isForeign = computed(() => !isInstallmentRepay.value && isForeignCurrency(currencyCode.value))
+const referenceRate = computed(() => lookupRateToCny(currencyCode.value, appStore.exchangeRates))
 const categoriesForType = computed(() =>
   txType.value === 'income' ? appStore.incomeCategories : appStore.expenseCategories,
 )
@@ -38,6 +54,59 @@ const hasMissingSelectedCategory = computed(() => {
   const cat = category.value.trim()
   return Boolean(cat) && !categoriesForType.value.includes(cat)
 })
+
+function onOriginalAmountInput() {
+  if (!isForeign.value) return
+  const orig = parseYuanToCents(amountText.value)
+  const rate = Number(rateText.value)
+  const effRate = Number.isFinite(rate) && rate > 0 ? rate : referenceRate.value
+  if (orig && orig > 0) {
+    cnyAmountText.value = (convertToCnyCents(orig, effRate) / 100).toFixed(2)
+  } else {
+    cnyAmountText.value = ''
+  }
+}
+
+function onCnyAmountInput() {
+  const orig = parseYuanToCents(amountText.value)
+  const cny = parseYuanToCents(cnyAmountText.value)
+  if (orig && orig > 0 && cny && cny > 0) {
+    rateText.value = formatRate(computeExchangeRate(cny, orig))
+  }
+}
+
+function onRateInput() {
+  const orig = parseYuanToCents(amountText.value)
+  const rate = Number(rateText.value)
+  if (orig && orig > 0 && Number.isFinite(rate) && rate > 0) {
+    cnyAmountText.value = (convertToCnyCents(orig, rate) / 100).toFixed(2)
+  }
+}
+
+function onCurrencyChange() {
+  const norm = normalizeCurrency(currencyCode.value)
+  currencyCode.value = norm
+  if (norm === 'CNY') {
+    if (cnyAmountText.value) {
+      amountText.value = cnyAmountText.value
+    }
+    rateText.value = '1'
+  } else {
+    wantsInstallment.value = false
+    const refRate = lookupRateToCny(norm, appStore.exchangeRates)
+    rateText.value = formatRate(refRate)
+    const orig = parseYuanToCents(amountText.value)
+    if (orig && orig > 0) {
+      cnyAmountText.value = (convertToCnyCents(orig, refRate) / 100).toFixed(2)
+    }
+  }
+}
+
+function resetToReferenceRate() {
+  const refRate = referenceRate.value
+  rateText.value = formatRate(refRate)
+  onRateInput()
+}
 
 function onChannelChange() {
   const matched = appStore.creditChannels.find((c) => c.code === channelCode.value)
@@ -55,7 +124,14 @@ watch(
       const target = appStore.transactionModal.editing
       if (target) {
         txType.value = target.type === 'income' ? 'income' : 'expense'
-        amountText.value = (target.amount / 100).toFixed(2)
+        const cur = normalizeCurrency(target.currency)
+        currencyCode.value = cur
+        const origMinor = isForeignCurrency(cur) && (target.original_amount ?? 0) > 0
+          ? (target.original_amount ?? target.amount)
+          : target.amount
+        amountText.value = formatEditableCurrencyAmount(origMinor, cur)
+        cnyAmountText.value = (target.amount / 100).toFixed(2)
+        rateText.value = formatRate(target.exchange_rate && target.exchange_rate > 0 ? target.exchange_rate : 1)
         titleInput.value = target.title
         category.value = target.category
         paymentMethod.value = target.payment_method ?? appStore.paymentMethods[0] ?? '微信支付'
@@ -68,7 +144,10 @@ watch(
         repaymentDay.value = target.repayment_day ?? appStore.creditChannels[0]?.repayment_day ?? 10
       } else {
         txType.value = 'expense'
+        currencyCode.value = 'CNY'
         amountText.value = ''
+        cnyAmountText.value = ''
+        rateText.value = '1'
         titleInput.value = ''
         category.value = appStore.expenseCategories[0] ?? '餐饮'
         paymentMethod.value = appStore.paymentMethods[0] ?? '微信支付'
@@ -110,9 +189,22 @@ function handleCancel(e: Event) {
 
 async function submit() {
   if (isSaving.value) return
-  const cents = parseYuanToCents(amountText.value)
-  if (!cents || cents <= 0) {
+  const origCents = parseYuanToCents(amountText.value)
+  if (!origCents || origCents <= 0) {
     errorMsg.value = '请输入大于 0 的有效金额'
+    return
+  }
+
+  const effCurrency = isInstallmentRepay.value ? 'CNY' : normalizeCurrency(currencyCode.value)
+  const parsedRateNum = Number(rateText.value)
+  const effRate =
+    effCurrency === 'CNY'
+      ? 1.0
+      : roundRate6(Number.isFinite(parsedRateNum) && parsedRateNum > 0 ? parsedRateNum : referenceRate.value)
+  const parsedCny = effCurrency === 'CNY' ? origCents : parseYuanToCents(cnyAmountText.value)
+  const cents = effCurrency === 'CNY' ? origCents : parsedCny && parsedCny > 0 ? parsedCny : convertToCnyCents(origCents, effRate)
+  if (!cents || cents <= 0) {
+    errorMsg.value = '请输入有效的折合人民币金额'
     return
   }
 
@@ -123,28 +215,32 @@ async function submit() {
     const effCat = category.value || categoriesForType.value[0] || '其他'
     const effTitle = titleInput.value.trim() || effCat
     const occurredAt = datetimeLocalToBeijingISO(occurredLocal.value)
+    const allowInstallment = !isForeign.value && txType.value === 'expense'
 
     if (!editing) {
       const payload = {
         amount: cents,
+        currency: effCurrency,
+        original_amount: origCents,
+        exchange_rate: effRate,
         type: txType.value,
         category: effCat,
         title: effTitle,
         note: noteInput.value.trim(),
         payment_method: paymentMethod.value,
         occurred_at: occurredAt,
-        is_installment: txType.value === 'expense' && wantsInstallment.value ? true : undefined,
+        is_installment: allowInstallment && wantsInstallment.value ? true : undefined,
         installment_channel_code:
-          txType.value === 'expense' && wantsInstallment.value ? channelCode.value || null : null,
-        installment_total_amount: txType.value === 'expense' && wantsInstallment.value ? cents : null,
-        installment_months: txType.value === 'expense' && wantsInstallment.value ? months.value : null,
+          allowInstallment && wantsInstallment.value ? channelCode.value || null : null,
+        installment_total_amount: allowInstallment && wantsInstallment.value ? cents : null,
+        installment_months: allowInstallment && wantsInstallment.value ? months.value : null,
         installment_monthly_pay:
-          txType.value === 'expense' && wantsInstallment.value
+          allowInstallment && wantsInstallment.value
             ? Math.floor(cents / Math.max(1, months.value))
             : null,
         installment_remain_months:
-          txType.value === 'expense' && wantsInstallment.value ? months.value : null,
-        repayment_day: txType.value === 'expense' && wantsInstallment.value ? repaymentDay.value : null,
+          allowInstallment && wantsInstallment.value ? months.value : null,
+        repayment_day: allowInstallment && wantsInstallment.value ? repaymentDay.value : null,
         client_request_id: crypto.randomUUID(),
       }
       const created = await api.createTransaction(payload)
@@ -154,12 +250,18 @@ async function submit() {
       const wasInstallment = Boolean(editing.is_installment)
       const isExpense = txType.value === 'expense'
       const applyInstallment =
-        isExpense && ((installmentTouched.value && wantsInstallment.value) || (!installmentTouched.value && wasInstallment))
+        allowInstallment &&
+        isExpense &&
+        ((installmentTouched.value && wantsInstallment.value) || (!installmentTouched.value && wasInstallment))
       const cancelInstallment =
-        (!isExpense && wasInstallment) || (isExpense && installmentTouched.value && !wantsInstallment.value && wasInstallment)
+        ((!isExpense || isForeign.value) && wasInstallment) ||
+        (isExpense && installmentTouched.value && !wantsInstallment.value && wasInstallment)
 
       const updated = await api.updateTransaction(editing.id, {
         amount: isInstallmentRepay.value ? editing.amount : cents,
+        currency: effCurrency,
+        original_amount: isInstallmentRepay.value ? editing.amount : origCents,
+        exchange_rate: isInstallmentRepay.value ? 1.0 : effRate,
         type: isInstallmentRepay.value ? 'expense' : txType.value,
         category: effCat,
         title: effTitle,
@@ -271,8 +373,21 @@ async function submit() {
         </p>
 
         <div class="grid grid-cols-2 gap-3">
-          <label class="flex flex-col gap-1 text-[12px] text-[var(--ink-secondary)]">
-            <span>金额（元）</span>
+          <div class="flex flex-col gap-1 text-[12px] text-[var(--ink-secondary)]">
+            <div class="flex items-center justify-between gap-2">
+              <span>{{ isForeign ? `原币金额 (${currencyCode})` : '金额（元）' }}</span>
+              <select
+                v-if="!isInstallmentRepay"
+                v-model="currencyCode"
+                aria-label="选择币种"
+                class="px-1.5 py-0.5 rounded bg-[var(--paper-subtle)] border border-[var(--border-subtle)] font-mono-tabular text-[11px] text-[var(--ink-primary)] cursor-pointer"
+                @change="onCurrencyChange"
+              >
+                <option v-for="c in ALL_CURRENCIES" :key="c.code" :value="c.code">
+                  {{ c.code }} · {{ c.name }}
+                </option>
+              </select>
+            </div>
             <input
               v-model="amountText"
               type="text"
@@ -281,8 +396,9 @@ async function submit() {
               autofocus
               placeholder="0.00"
               class="px-3 py-2 rounded-lg bg-[var(--paper-subtle)] border border-[var(--border-subtle)] font-mono-tabular text-[15px] text-[var(--ink-primary)] disabled:opacity-60"
+              @input="onOriginalAmountInput"
             />
-          </label>
+          </div>
           <label class="flex flex-col gap-1 text-[12px] text-[var(--ink-secondary)]">
             <span>摘要</span>
             <input
@@ -292,6 +408,43 @@ async function submit() {
               class="px-3 py-2 rounded-lg bg-[var(--paper-subtle)] border border-[var(--border-subtle)] text-[13px] text-[var(--ink-primary)]"
             />
           </label>
+        </div>
+
+        <div
+          v-if="isForeign"
+          class="p-3 rounded-xl bg-[var(--paper-subtle)]/75 border border-[var(--border-subtle)] grid grid-cols-2 gap-3 items-end"
+        >
+          <label class="flex flex-col gap-1 text-[11.5px] text-[var(--ink-secondary)]">
+            <span>实扣人民币 (¥)</span>
+            <input
+              v-model="cnyAmountText"
+              type="text"
+              inputmode="decimal"
+              placeholder="自动折算或填写实扣"
+              class="px-2.5 py-1.5 rounded-lg bg-[var(--paper-elevated)] border border-[var(--border-subtle)] font-mono-tabular text-[13px] text-[var(--ink-primary)]"
+              @input="onCnyAmountInput"
+            />
+          </label>
+          <div class="flex flex-col gap-1 text-[11.5px] text-[var(--ink-secondary)]">
+            <div class="flex items-center justify-between gap-1">
+              <span>汇率 (1 {{ currencyCode }} = ? CNY)</span>
+              <button
+                type="button"
+                class="inline-flex items-center gap-0.5 text-[10.5px] text-[var(--accent-warm)] hover:underline cursor-pointer"
+                @click="resetToReferenceRate"
+              >
+                <RotateCcw class="w-3 h-3" />
+                <span>参考 {{ formatRate(referenceRate) }}</span>
+              </button>
+            </div>
+            <input
+              v-model="rateText"
+              type="text"
+              inputmode="decimal"
+              class="px-2.5 py-1.5 rounded-lg bg-[var(--paper-elevated)] border border-[var(--border-subtle)] font-mono-tabular text-[13px] text-[var(--ink-primary)]"
+              @input="onRateInput"
+            />
+          </div>
         </div>
 
         <div class="flex flex-col gap-1.5">
@@ -352,7 +505,7 @@ async function submit() {
         </label>
 
         <div
-          v-if="txType === 'expense' && !isInstallmentRepay"
+          v-if="txType === 'expense' && !isInstallmentRepay && !isForeign"
           class="p-3 rounded-xl bg-[var(--paper-subtle)]/70 border border-[var(--border-subtle)] flex flex-col gap-3"
         >
           <label class="inline-flex items-center justify-between cursor-pointer text-[12.5px]">

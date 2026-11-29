@@ -127,13 +127,12 @@ onBeforeUnmount(() => window.removeEventListener('looseleaf-focus-filter', handl
 
       <div
         v-else
-        class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5 pb-8"
+        class="stagger-grid grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5 pb-8"
       >
         <article
           v-for="entry in galleryEntries"
           :key="entry.id"
-          class="group rounded-2xl bg-[var(--paper-elevated)] border border-[var(--border-subtle)] hover:border-[var(--border-divider)] overflow-hidden transition-all duration-150 flex flex-col cursor-pointer"
-          style="box-shadow: var(--shadow-card);"
+          class="group bento-card bento-card-interactive overflow-hidden flex flex-col cursor-pointer"
           @click="selectEntry(entry.id, true)"
         >
           <div class="relative aspect-[4/3] w-full overflow-hidden bg-[var(--paper-subtle)]">

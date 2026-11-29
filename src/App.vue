@@ -7,6 +7,7 @@ import GlobalSearchDialog from './components/GlobalSearchDialog.vue'
 import LedgerWorkspace from './components/LedgerWorkspace.vue'
 import LightboxDialog from './components/LightboxDialog.vue'
 import NewEntryDialog from './components/NewEntryDialog.vue'
+import OverviewDashboard from './components/OverviewDashboard.vue'
 import PairingGate from './components/PairingGate.vue'
 import ResolveWishDialog from './components/ResolveWishDialog.vue'
 import SettingsView from './components/SettingsView.vue'
@@ -77,20 +78,25 @@ function handleGlobalKeydown(e: KeyboardEvent) {
   }
   if (meta && key === '1') {
     e.preventDefault()
-    selectSpace('journal')
+    selectSpace('overview')
     return
   }
   if (meta && key === '2') {
     e.preventDefault()
-    selectSpace('gallery')
+    selectSpace('journal')
     return
   }
   if (meta && key === '3') {
     e.preventDefault()
-    selectSpace('ledger')
+    selectSpace('gallery')
     return
   }
   if (meta && key === '4') {
+    e.preventDefault()
+    selectSpace('ledger')
+    return
+  }
+  if (meta && key === '5') {
     e.preventDefault()
     selectSpace('wishlist')
     return
@@ -200,7 +206,8 @@ onBeforeUnmount(() => {
       </div>
 
       <Transition name="stage-fade" mode="out-in">
-        <StreamWorkspace v-if="appStore.activeSpace === 'journal'" key="journal" />
+        <OverviewDashboard v-if="appStore.activeSpace === 'overview'" key="overview" />
+        <StreamWorkspace v-else-if="appStore.activeSpace === 'journal'" key="journal" />
         <GalleryWorkspace v-else-if="appStore.activeSpace === 'gallery'" key="gallery" />
         <LedgerWorkspace v-else-if="appStore.activeSpace === 'ledger'" key="ledger" />
         <WishlistWorkspace v-else-if="appStore.activeSpace === 'wishlist'" key="wishlist" />

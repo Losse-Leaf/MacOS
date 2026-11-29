@@ -11,6 +11,7 @@ import type {
   CreditChannel,
   CuratorProfile,
   EntriesListResponse,
+  ExchangeRatesResponse,
   GlobalSearchResponse,
   GlobalStats,
   InstallmentItem,
@@ -376,6 +377,12 @@ export class ApiClient {
 
   fetchTransactionSummary(year: number, month: number): Promise<TransactionSummary> {
     return this.request('/api/v1/transactions/summary', { query: { year, month } })
+  }
+
+  fetchExchangeRates(refresh = false): Promise<ExchangeRatesResponse> {
+    return this.request('/api/v1/exchange-rates', {
+      query: refresh ? { refresh: 'true' } : undefined,
+    })
   }
 
   createTransaction(payload: CreateTransactionPayload): Promise<Transaction> {

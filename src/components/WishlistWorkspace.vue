@@ -172,12 +172,11 @@ onBeforeUnmount(() => window.removeEventListener('looseleaf-focus-filter', handl
         <p class="text-[12.5px]">种下一个想买的好物、想去的旅途或人生里程碑吧。</p>
       </div>
 
-      <div v-else class="max-w-[1120px] mx-auto grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 pb-10">
+      <div v-else class="max-w-[1120px] mx-auto stagger-grid grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 pb-10">
         <article
           v-for="wish in filteredWishes"
           :key="wish.id"
-          class="group rounded-2xl bg-[var(--paper-elevated)] border border-[var(--border-subtle)] hover:border-[var(--border-divider)] overflow-hidden flex flex-col transition-all duration-150"
-          style="box-shadow: var(--shadow-card);"
+          class="group bento-card bento-card-interactive overflow-hidden flex flex-col"
         >
           <div
             v-if="wish.attachments?.length"

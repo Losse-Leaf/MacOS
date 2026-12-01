@@ -15,6 +15,8 @@ export interface ParsedBeijingDate {
 const LEGACY_PLACEHOLDER_TITLES = new Set(['无题随笔', '无题'])
 const LEGACY_PLACEHOLDER_PREFIXES = ['现场快门 · ', '现场记录 · ']
 
+export const VESPER_SPACE_URL = 'https://space.starryheavens.uk/'
+
 export const GALLERY_CATEGORIES: {
   id: EntryCategory
   label: string
@@ -26,6 +28,8 @@ export const GALLERY_CATEGORIES: {
   { id: 'motion', label: '影像', colorVar: 'var(--tag-motion)' },
 ]
 
+export const SPACE_EXHIBITION_CATEGORIES = GALLERY_CATEGORIES
+
 export const ALL_ENTRY_CATEGORIES: {
   id: EntryCategory
   label: string
@@ -34,6 +38,10 @@ export const ALL_ENTRY_CATEGORIES: {
   { id: 'daily', label: '日常', colorVar: 'var(--accent-moss)' },
   ...GALLERY_CATEGORIES,
 ]
+
+export function isSpaceExhibitionCategory(cat?: string | null): boolean {
+  return normalizeCategory(cat) !== 'daily'
+}
 
 export function normalizeCategory(raw?: string | null): EntryCategory {
   const val = (raw ?? '').trim().toLowerCase()

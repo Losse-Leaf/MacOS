@@ -2,6 +2,7 @@
 
 :root {
   color-scheme: light dark;
+  interpolate-size: allow-keywords;
 
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", sans-serif;
   --font-serif: "New York", "Songti SC", "STSong", "Noto Serif SC", Georgia, serif;
@@ -355,26 +356,174 @@ dialog::backdrop {
   }
 }
 
-/* 舞台切换柔和渐现 */
-.stage-fade-enter-active,
-.stage-fade-leave-active {
-  transition: opacity 0.16s var(--ease-smooth), transform 0.18s var(--ease-smooth);
+/* 舞台切换 & View Transitions & 流体折叠/列表动效 (per same-document-transitions, animate-to-intrinsic-sizes, motion) */
+.workspace-stage {
+  view-transition-name: workspace-stage;
 }
 
-.stage-fade-enter-from {
+@keyframes vt-stage-out {
+  from {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+@keyframes vt-stage-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+::view-transition-old(workspace-stage) {
+  animation: vt-stage-out 160ms var(--ease-smooth) both;
+}
+
+::view-transition-new(workspace-stage) {
+  animation: vt-stage-in 240ms var(--ease-smooth) both;
+}
+
+.toast-pop-enter-active,
+.toast-pop-leave-active {
+  transition: opacity 220ms var(--ease-smooth), transform 260ms var(--ease-spring);
+}
+
+.toast-pop-enter-from,
+.toast-pop-leave-to {
+  opacity: 0;
+  transform: translateY(10px) scale(0.96);
+}
+
+.monograph-fade-enter-active {
+  transition: opacity 210ms var(--ease-smooth), transform 230ms var(--ease-smooth);
+}
+
+.monograph-fade-leave-active {
+  transition: opacity 130ms ease-out, transform 140ms ease-out;
+}
+
+.monograph-fade-enter-from {
+  opacity: 0;
+  transform: translateY(6px);
+}
+
+.monograph-fade-leave-to {
+  opacity: 0;
+  transform: translateY(-4px);
+}
+
+.pane-glide-enter-active {
+  transition: opacity 190ms var(--ease-smooth), transform 210ms var(--ease-smooth);
+}
+
+.pane-glide-leave-active {
+  transition: opacity 120ms ease-out, transform 130ms ease-out;
+}
+
+.pane-glide-enter-from {
   opacity: 0;
   transform: translateY(5px);
 }
 
-.stage-fade-leave-to {
+.pane-glide-leave-to {
   opacity: 0;
   transform: translateY(-3px);
 }
 
+.card-choreo-move,
+.card-choreo-enter-active,
+.card-choreo-leave-active {
+  transition: opacity 260ms var(--ease-smooth), transform 300ms var(--ease-smooth);
+}
+
+.card-choreo-enter-from,
+.card-choreo-leave-to {
+  opacity: 0;
+  transform: translateY(8px) scale(0.97);
+}
+
+.card-choreo-leave-active {
+  position: absolute;
+}
+
+/* 高度平滑展开/收起：grid-template-rows 兼容 Safari/WKWebView + interpolate-size 渐进增强 */
+.collapse-grid {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 280ms var(--ease-smooth),
+    opacity 220ms ease;
+}
+
+.collapse-grid[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.collapse-grid-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* 阅读视口顶部进度发丝线（CSS scroll-driven animations，无支持时静默隐藏） */
+.reader-scroll-progress {
+  display: none;
+}
+
+@supports (animation-timeline: scroll()) {
+  @media (prefers-reduced-motion: no-preference) {
+    .reader-scroll-progress {
+      display: block;
+      position: sticky;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 2px;
+      z-index: 20;
+      background: linear-gradient(90deg, var(--accent-warm), var(--accent-moss));
+      transform-origin: left center;
+      transform: scaleX(0);
+      animation: reader-progress-fill linear both;
+      animation-timeline: scroll(nearest block);
+    }
+  }
+}
+
+@keyframes reader-progress-fill {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .stage-fade-enter-from,
-  .stage-fade-leave-to {
+  ::view-transition-old(workspace-stage),
+  ::view-transition-new(workspace-stage) {
+    animation: none;
+  }
+  .toast-pop-enter-from,
+  .toast-pop-leave-to,
+  .monograph-fade-enter-from,
+  .monograph-fade-leave-to,
+  .pane-glide-enter-from,
+  .pane-glide-leave-to,
+  .card-choreo-enter-from,
+  .card-choreo-leave-to {
     transform: none;
+  }
+  .collapse-grid {
+    transition-duration: 0.08s;
   }
 }
 
@@ -423,6 +572,7 @@ dialog::backdrop {
 }
 
 .bento-card {
+  position: relative;
   background-color: var(--paper-elevated);
   border: 1px solid var(--border-subtle);
   border-radius: 1rem;
@@ -433,8 +583,23 @@ dialog::backdrop {
     box-shadow 0.24s var(--ease-smooth);
 }
 
+.bento-card::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(500px circle at 20% 0%, color-mix(in srgb, var(--accent-warm) 6%, transparent), transparent 60%);
+  transition: opacity 0.28s ease;
+}
+
 .bento-card:hover {
   border-color: var(--border-divider);
+}
+
+.bento-card:hover::after {
+  opacity: 1;
 }
 
 @media (prefers-reduced-motion: no-preference) {

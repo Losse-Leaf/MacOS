@@ -5,6 +5,7 @@ import {
   Check,
   Copy,
   Edit3,
+  ExternalLink,
   ImagePlus,
   Lock,
   LockOpen,
@@ -14,6 +15,7 @@ import {
   X,
 } from 'lucide-vue-next'
 import { api } from '../services/api'
+import { openExternalUrl } from '../services/credentials'
 import {
   activeStreamEntry,
   appStore,
@@ -23,6 +25,7 @@ import {
   showToast,
 } from '../stores/appStore'
 import type { Attachment, EntryCategory } from '../types/api'
+import { estimateReadingStats } from '../utils/dashboardMetrics'
 import {
   ALL_ENTRY_CATEGORIES,
   datetimeLocalToBeijingISO,
@@ -31,10 +34,12 @@ import {
   entryBadgeLabel,
   formatEditorialDateBadge,
   hasDistinctTitle,
+  isSpaceExhibitionCategory,
   normalizeCategory,
   parseOccurredDate,
   toBackendCategory,
   toDatetimeLocalValue,
+  VESPER_SPACE_URL,
 } from '../utils/format'
 
 const isEditing = ref(false)
@@ -53,6 +58,11 @@ const textareaRef = ref<HTMLTextAreaElement | null>(null)
 const fileInputRef = ref<HTMLInputElement | null>(null)
 
 const entry = computed(() => activeStreamEntry.value)
+
+const readingStats = computed(() => (entry.value ? estimateReadingStats(entry.value) : null))
+const syncedToVesperSpace = computed(() =>
+  Boolean(entry.value && (isSpaceExhibitionCategory(entry.value.category) || entry.value.attachments.length > 0)),
+)
 
 const photoGridClass = computed(() => {
   const count = entry.value?.attachments.length ?? 0
@@ -444,6 +454,17 @@ function tileSpanClass(total: number, index: number): string {
             <Lock class="w-3 h-3" />
             <span>私密</span>
           </span>
+
+          <button
+            v-if="syncedToVesperSpace && !entry.is_private"
+            type="button"
+            class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-[var(--paper-subtle)] border border-[var(--border-subtle)] text-[var(--ink-secondary)] hover:border-[var(--accent-warm)]/40 hover:text-[var(--accent-warm)] transition-colors cursor-pointer"
+            title="在 Vesper Space 独立影像展馆查看"
+            @click="openExternalUrl(VESPER_SPACE_URL)"
+          >
+            <span>Vesper Space</span>
+            <ExternalLink class="w-2.5 h-2.5" />
+          </button>
         </div>
 
         <div class="flex items-center gap-1">
@@ -503,76 +524,83 @@ function tileSpanClass(total: number, index: number): string {
         </div>
       </div>
 
-      <article class="flex-1 overflow-y-auto paper-scroll px-10 py-6">
-        <div class="max-w-[680px] mx-auto flex flex-col gap-5 pb-10">
-          <!-- 日期与地点 Kicker -->
-          <div class="flex flex-wrap items-center gap-2 text-[11.5px] font-mono-tabular tracking-wide text-[var(--ink-muted)]">
-            <time :datetime="entry.occurred_at">
-              {{ parseOccurredDate(entry.occurred_at).dotDateTime }}
-            </time>
-            <span>·</span>
-            <span>{{ formatEditorialDateBadge(entry.occurred_at).weekday }}</span>
-            <span v-if="entry.location?.trim()" class="font-sans">· {{ entry.location.trim() }}</span>
-          </div>
+      <article class="relative flex-1 overflow-y-auto paper-scroll px-10 py-6">
+        <div class="reader-scroll-progress" aria-hidden="true" />
+        <Transition name="monograph-fade" mode="out-in">
+          <div :key="entry.id" class="max-w-[680px] mx-auto flex flex-col gap-5 pb-10">
+            <!-- 日期、地点与阅读节奏 Kicker -->
+            <div class="flex flex-wrap items-center gap-2 text-[11.5px] font-mono-tabular tracking-wide text-[var(--ink-muted)]">
+              <time :datetime="entry.occurred_at">
+                {{ parseOccurredDate(entry.occurred_at).dotDateTime }}
+              </time>
+              <span>·</span>
+              <span>{{ formatEditorialDateBadge(entry.occurred_at).weekday }}</span>
+              <span v-if="entry.location?.trim()" class="font-sans">· {{ entry.location.trim() }}</span>
+              <template v-if="readingStats && readingStats.charCount > 0">
+                <span>·</span>
+                <span>{{ readingStats.charCount }} 字 · 约 {{ readingStats.readingMinutes }} 分钟</span>
+              </template>
+            </div>
 
-          <button
-            v-if="entry.wish"
-            type="button"
-            class="self-start inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--paper-subtle)] border border-[var(--border-subtle)] text-[11.5px] text-[var(--ink-secondary)] hover:border-[var(--border-divider)] hover:text-[var(--ink-primary)] transition-colors cursor-pointer"
-            @click="
-              selectSpace('wishlist');
-              appStore.searchQuery = entry.wish.title;
-            "
-          >
-            <span>关联心愿 · {{ entry.wish.actual_title || entry.wish.title }}</span>
-          </button>
-
-          <h2
-            v-if="hasDistinctTitle(entry)"
-            class="selectable-text font-serif-editorial text-[30px] font-semibold tracking-tight text-[var(--ink-primary)] leading-[1.25]"
-          >
-            {{ entry.title }}
-          </h2>
-
-          <div
-            v-if="entry.content.trim()"
-            class="selectable-text text-[15.5px] leading-[1.9] text-[var(--ink-primary)] whitespace-pre-wrap break-words"
-          >
-            {{ entry.content }}
-          </div>
-
-          <!-- 非对称杂志级相册排版 -->
-          <div
-            v-if="entry.attachments.length > 0"
-            class="grid gap-2.5 pt-2"
-            :class="photoGridClass"
-          >
             <button
-              v-for="(att, idx) in entry.attachments"
-              :key="att.id"
+              v-if="entry.wish"
               type="button"
-              class="group relative overflow-hidden rounded-2xl transition-all cursor-zoom-in"
-              :class="[
-                tileSpanClass(entry.attachments.length, idx),
-                entry.attachments.length > 1
-                  ? 'bg-[var(--paper-subtle)] border border-[var(--border-subtle)] hover:border-[var(--accent-warm)]/45'
-                  : '',
-              ]"
-              @click="appStore.lightboxState = { attachments: entry.attachments, index: idx }"
+              class="self-start inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--paper-subtle)] border border-[var(--border-subtle)] text-[11.5px] text-[var(--ink-secondary)] hover:border-[var(--border-divider)] hover:text-[var(--ink-primary)] transition-colors cursor-pointer"
+              @click="
+                selectSpace('wishlist');
+                appStore.searchQuery = entry.wish.title;
+              "
             >
-              <img
-                :src="mediaUrl(att.thumbnail_url || att.url)"
-                :alt="att.original_filename || deriveDisplayTitle(entry)"
-                loading="lazy"
-                :class="
-                  entry.attachments.length === 1
-                    ? 'max-h-[520px] w-auto max-w-full rounded-2xl border border-[var(--border-subtle)] object-contain'
-                    : 'w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300'
-                "
-              />
+              <span>关联心愿 · {{ entry.wish.actual_title || entry.wish.title }}</span>
             </button>
+
+            <h2
+              v-if="hasDistinctTitle(entry)"
+              class="selectable-text font-serif-editorial text-[30px] font-semibold tracking-tight text-[var(--ink-primary)] leading-[1.25]"
+            >
+              {{ entry.title }}
+            </h2>
+
+            <div
+              v-if="entry.content.trim()"
+              class="selectable-text text-[15.5px] leading-[1.9] text-[var(--ink-primary)] whitespace-pre-wrap break-words"
+            >
+              {{ entry.content }}
+            </div>
+
+            <!-- 非对称杂志级相册排版 -->
+            <div
+              v-if="entry.attachments.length > 0"
+              class="grid gap-2.5 pt-2"
+              :class="photoGridClass"
+            >
+              <button
+                v-for="(att, idx) in entry.attachments"
+                :key="att.id"
+                type="button"
+                class="group relative overflow-hidden rounded-2xl transition-all cursor-zoom-in"
+                :class="[
+                  tileSpanClass(entry.attachments.length, idx),
+                  entry.attachments.length > 1
+                    ? 'bg-[var(--paper-subtle)] border border-[var(--border-subtle)] hover:border-[var(--accent-warm)]/45'
+                    : '',
+                ]"
+                @click="appStore.lightboxState = { attachments: entry.attachments, index: idx }"
+              >
+                <img
+                  :src="mediaUrl(att.thumbnail_url || att.url)"
+                  :alt="att.original_filename || deriveDisplayTitle(entry)"
+                  loading="lazy"
+                  :class="
+                    entry.attachments.length === 1
+                      ? 'max-h-[520px] w-auto max-w-full rounded-2xl border border-[var(--border-subtle)] object-contain transition-transform duration-300 group-hover:scale-[1.01]'
+                      : 'w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300'
+                  "
+                />
+              </button>
+            </div>
           </div>
-        </div>
+        </Transition>
       </article>
     </template>
   </div>

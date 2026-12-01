@@ -10,9 +10,22 @@ const props = defineProps<{
   transactions: Transaction[]
 }>()
 
+const emit = defineEmits<{
+  (e: 'selectDay', cell: HeatmapCell): void
+}>()
+
 type HeatMode = 'all' | 'entries' | 'expense'
 const heatMode = ref<HeatMode>('all')
 const hoveredCell = ref<HeatmapCell | null>(null)
+
+function isCellActive(cell: HeatmapCell): boolean {
+  return cell.entryCount > 0 || cell.txCount > 0
+}
+
+function handleCellClick(cell: HeatmapCell) {
+  if (!isCellActive(cell)) return
+  emit('selectDay', cell)
+}
 
 const heatmap = computed(() => buildActivityHeatmap(props.entries, props.transactions, 26))
 
@@ -127,12 +140,18 @@ const hoveredSummary = computed(() => {
                 v-for="cell in week"
                 :key="cell.dateKey"
                 type="button"
-                class="w-3.5 h-3.5 rounded-[3.5px] border border-[var(--border-subtle)]/50 transition-transform duration-150 hover:scale-125 focus-visible:scale-125 cursor-default"
+                class="w-3.5 h-3.5 rounded-[3.5px] border border-[var(--border-subtle)]/50 transition-transform duration-150 hover:scale-125 focus-visible:scale-125"
+                :class="
+                  isCellActive(cell)
+                    ? 'cursor-pointer hover:ring-2 hover:ring-[var(--accent-warm)]/50'
+                    : 'cursor-default'
+                "
                 :style="{ backgroundColor: cellBg(cell) }"
                 :aria-label="`${cell.label}: ${cell.entryCount}篇散页, ${cell.txCount}笔消费`"
                 @mouseenter="hoveredCell = cell"
                 @mouseleave="hoveredCell = null"
                 @focus="hoveredCell = cell"
+                @click="handleCellClick(cell)"
               />
             </div>
           </div>
@@ -144,6 +163,9 @@ const hoveredSummary = computed(() => {
       <div class="flex items-center gap-3 font-mono-tabular">
         <span>活跃 {{ heatmap.totalActiveDays }} 天</span>
         <span>连续 {{ heatmap.currentStreak }} 天</span>
+        <span v-if="hoveredCell && isCellActive(hoveredCell)" class="text-[var(--accent-warm)]">
+          点击跳转当天记录 ↗
+        </span>
       </div>
       <div class="flex items-center gap-1">
         <span>淡</span>

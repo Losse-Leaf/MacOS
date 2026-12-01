@@ -94,6 +94,47 @@ const balancePath = computed(() => {
   return d
 })
 
+const balanceAreaPath = computed(() => {
+  const pts = monthlyBars.value
+  if (pts.length < 2 || !balancePath.value) return ''
+  const baseY = (PAD_T + PLOT_H).toFixed(1)
+  return `${balancePath.value} L ${pts[pts.length - 1].cx.toFixed(1)} ${baseY} L ${pts[0].cx.toFixed(1)} ${baseY} Z`
+})
+
+function formatCompactYuanAxis(cents: number): string {
+  const yuan = cents / 100
+  if (yuan >= 10000) return `¥${(yuan / 10000).toFixed(1)}w`
+  if (yuan >= 1000) return `¥${(yuan / 1000).toFixed(1)}k`
+  return `¥${Math.round(yuan)}`
+}
+
+const monthlyGridTicks = computed(() =>
+  [0, 1, 2].map((idx) => {
+    const ratio = (3 - idx) / 3
+    return {
+      idx,
+      y: PAD_T + (PLOT_H / 3) * idx,
+      label: formatCompactYuanAxis(monthMaxVal.value * ratio),
+    }
+  }),
+)
+
+const hoveredMonthlyPopover = computed(() => {
+  if (hoverMonthIdx.value === null) return null
+  const pt = monthlyBars.value[hoverMonthIdx.value]
+  if (!pt) return null
+  const leftPct = Math.max(18, Math.min(82, (pt.cx / SVG_W) * 100))
+  return { pt, leftPct }
+})
+
+const hoveredDailyPopover = computed(() => {
+  if (hoverDayIdx.value === null) return null
+  const bar = dailyBars.value[hoverDayIdx.value]
+  if (!bar) return null
+  const leftPct = Math.max(16, Math.min(84, (bar.cx / SVG_W) * 100))
+  return { bar, leftPct }
+})
+
 // ── 本月逐日支出几何 ──
 const dailyMax = computed(() => Math.max(100, props.dailySeries.maxExpense))
 
@@ -178,203 +219,277 @@ const activeTooltipText = computed(() => {
       </div>
     </header>
 
-    <!-- 视图 1：近 6 月双柱 + 结余折线 -->
-    <div v-if="mode === 'monthly'" class="flex-1 flex flex-col justify-end">
-      <svg :viewBox="`0 0 ${SVG_W} ${SVG_H}`" class="w-full h-[186px] overflow-visible" role="img" aria-label="近六个月收支趋势图">
-        <!-- 水平参考虚线 -->
-        <line
-          v-for="step in 3"
-          :key="step"
-          :x1="PAD_L"
-          :x2="SVG_W - PAD_R"
-          :y1="PAD_T + (PLOT_H / 3) * (step - 1)"
-          :y2="PAD_T + (PLOT_H / 3) * (step - 1)"
-          stroke="var(--border-subtle)"
-          stroke-dasharray="3 4"
-        />
-        <line
-          :x1="PAD_L"
-          :x2="SVG_W - PAD_R"
-          :y1="PAD_T + PLOT_H"
-          :y2="PAD_T + PLOT_H"
-          stroke="var(--border-divider)"
-        />
+    <Transition name="pane-glide" mode="out-in">
+      <!-- 视图 1：近 6 月双柱 + 结余折线 -->
+      <div v-if="mode === 'monthly'" key="monthly" class="relative flex-1 flex flex-col justify-end">
+        <div
+          v-if="hoveredMonthlyPopover"
+          class="pointer-events-none absolute top-0 z-20 -translate-x-1/2 px-2.5 py-1.5 rounded-lg bg-[var(--paper-elevated)]/95 backdrop-blur-sm border border-[var(--border-divider)] shadow-md text-[10.5px] font-mono-tabular whitespace-nowrap transition-[left] duration-150"
+          :style="{ left: `${hoveredMonthlyPopover.leftPct}%` }"
+        >
+          <div class="font-semibold text-[var(--ink-primary)]">
+            {{ hoveredMonthlyPopover.pt.label }} · {{ hoveredMonthlyPopover.pt.count }} 笔
+          </div>
+          <div class="flex items-center gap-2 text-[var(--ink-muted)] mt-0.5">
+            <span class="text-[var(--accent-moss)]">收 {{ formatYuan(hoveredMonthlyPopover.pt.income, false) }}</span>
+            <span class="text-[var(--accent-warm)]">支 {{ formatYuan(hoveredMonthlyPopover.pt.expense, false) }}</span>
+          </div>
+        </div>
 
-        <!-- 悬停高亮竖柱背景 -->
-        <g v-for="pt in monthlyBars" :key="pt.key">
-          <rect
-            :x="pt.cx - 32"
-            :y="PAD_T"
-            width="64"
-            :height="PLOT_H"
-            rx="10"
-            :fill="hoverMonthIdx === pt.idx || pt.isCurrent ? 'var(--paper-subtle)' : 'transparent'"
-            class="cursor-pointer transition-colors duration-150"
-            @mouseenter="hoverMonthIdx = pt.idx"
-            @mouseleave="hoverMonthIdx = null"
-            @click="emit('selectMonth', pt.year, pt.month)"
-          />
-          <!-- 收入柱 -->
-          <rect
-            v-if="pt.incH > 0"
-            :x="pt.incX"
-            :y="pt.incY"
-            :width="pt.barW"
-            :height="pt.incH"
-            rx="4"
-            fill="var(--accent-moss)"
-            :style="{ animationDelay: `${pt.idx * 50}ms`, opacity: pt.isCurrent || hoverMonthIdx === pt.idx ? 0.95 : 0.65 }"
-            class="chart-bar-anim pointer-events-none"
-          />
-          <!-- 支出柱 -->
-          <rect
-            v-if="pt.expH > 0"
-            :x="pt.expX"
-            :y="pt.expY"
-            :width="pt.barW"
-            :height="pt.expH"
-            rx="4"
-            fill="var(--accent-warm)"
-            :style="{ animationDelay: `${pt.idx * 50 + 35}ms`, opacity: pt.isCurrent || hoverMonthIdx === pt.idx ? 1 : 0.72 }"
-            class="chart-bar-anim pointer-events-none"
-          />
-          <text
-            :x="pt.cx"
-            :y="SVG_H - 6"
-            text-anchor="middle"
-            class="font-mono-tabular text-[11px] pointer-events-none"
-            :fill="pt.isCurrent ? 'var(--ink-primary)' : 'var(--ink-muted)'"
-            :font-weight="pt.isCurrent ? '600' : '400'"
-          >
-            {{ pt.shortLabel }}
-          </text>
-        </g>
+        <svg :viewBox="`0 0 ${SVG_W} ${SVG_H}`" class="w-full h-[186px] overflow-visible" role="img" aria-label="近六个月收支趋势图">
+          <defs>
+            <linearGradient id="cashflow-balance-area" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="var(--ink-primary)" stop-opacity="0.14" />
+              <stop offset="100%" stop-color="var(--ink-primary)" stop-opacity="0" />
+            </linearGradient>
+          </defs>
 
-        <!-- 结余折线叠加 -->
-        <path
-          v-if="balancePath"
-          :d="balancePath"
-          fill="none"
-          stroke="var(--ink-primary)"
-          stroke-width="1.8"
-          stroke-linecap="round"
-          class="chart-line-anim pointer-events-none opacity-75"
-        />
-        <circle
-          v-for="pt in monthlyBars"
-          :key="`dot-${pt.key}`"
-          :cx="pt.cx"
-          :cy="pt.balY"
-          :r="hoverMonthIdx === pt.idx || pt.isCurrent ? 4 : 2.5"
-          fill="var(--paper-elevated)"
-          stroke="var(--ink-primary)"
-          stroke-width="1.8"
-          class="pointer-events-none transition-[r] duration-150"
-        />
-      </svg>
-
-      <div class="flex items-center justify-end gap-4 text-[11px] text-[var(--ink-muted)] mt-1">
-        <span class="inline-flex items-center gap-1.5">
-          <span class="w-2 h-2 rounded-xs bg-[var(--accent-moss)]" /> 收入
-        </span>
-        <span class="inline-flex items-center gap-1.5">
-          <span class="w-2 h-2 rounded-xs bg-[var(--accent-warm)]" /> 支出
-        </span>
-        <span class="inline-flex items-center gap-1.5">
-          <span class="w-2.5 h-0.5 bg-[var(--ink-primary)]" /> 结余轨迹
-        </span>
-      </div>
-    </div>
-
-    <!-- 视图 2：本月逐日支出脉冲 -->
-    <div v-else class="flex-1 flex flex-col justify-end">
-      <svg :viewBox="`0 0 ${SVG_W} ${SVG_H}`" class="w-full h-[186px] overflow-visible" role="img" aria-label="本月逐日消费柱状图">
-        <line
-          :x1="PAD_L"
-          :x2="SVG_W - PAD_R"
-          :y1="PAD_T + PLOT_H"
-          :y2="PAD_T + PLOT_H"
-          stroke="var(--border-divider)"
-        />
-        <g v-if="avgLineY !== null">
+          <!-- 水平参考虚线 + 紧凑刻度 -->
+          <g v-for="tick in monthlyGridTicks" :key="tick.idx">
+            <line
+              :x1="PAD_L"
+              :x2="SVG_W - PAD_R"
+              :y1="tick.y"
+              :y2="tick.y"
+              stroke="var(--border-subtle)"
+              stroke-dasharray="3 4"
+            />
+            <text
+              :x="SVG_W - PAD_R"
+              :y="tick.y - 3"
+              text-anchor="end"
+              fill="var(--ink-muted)"
+              class="font-mono-tabular text-[9px] opacity-75 pointer-events-none"
+            >
+              {{ tick.label }}
+            </text>
+          </g>
           <line
             :x1="PAD_L"
             :x2="SVG_W - PAD_R"
-            :y1="avgLineY"
-            :y2="avgLineY"
-            stroke="var(--accent-moss)"
-            stroke-width="1.2"
-            stroke-dasharray="4 4"
-            opacity="0.7"
+            :y1="PAD_T + PLOT_H"
+            :y2="PAD_T + PLOT_H"
+            stroke="var(--border-divider)"
           />
-          <text
-            :x="SVG_W - PAD_R"
-            :y="Math.max(PAD_T + 10, avgLineY - 5)"
-            text-anchor="end"
-            fill="var(--accent-moss)"
-            class="font-mono-tabular text-[10px]"
-          >
-            日均 {{ formatYuan(dailySeries.avgDailyExpense, false) }}
-          </text>
-        </g>
 
-        <g v-for="bar in dailyBars" :key="bar.dateKey">
-          <rect
-            :x="bar.x - 2"
-            :y="PAD_T"
-            :width="bar.w + 4"
-            :height="PLOT_H"
-            fill="transparent"
-            class="cursor-pointer"
-            @mouseenter="hoverDayIdx = bar.idx"
-            @mouseleave="hoverDayIdx = null"
-            @click="emit('selectDay', activeDateKey === bar.dateKey ? '' : bar.dateKey)"
+          <!-- 结余区域微光渐变 -->
+          <path
+            v-if="balanceAreaPath"
+            :d="balanceAreaPath"
+            fill="url(#cashflow-balance-area)"
+            class="pointer-events-none transition-opacity duration-300"
           />
-          <rect
-            :x="bar.x"
-            :y="bar.y"
-            :width="bar.w"
-            :height="bar.h"
-            rx="3"
-            :fill="
-              bar.isSelected
-                ? 'var(--ink-primary)'
-                : bar.expense <= 0
-                  ? 'var(--border-subtle)'
-                  : bar.isPeak || hoverDayIdx === bar.idx
-                    ? 'var(--accent-warm)'
-                    : 'var(--accent-warm)'
-            "
-            :style="{
-              animationDelay: `${bar.idx * 12}ms`,
-              opacity:
-                bar.expense <= 0
-                  ? 0.7
-                  : bar.isSelected || bar.isPeak || hoverDayIdx === bar.idx
-                    ? 1
-                    : 0.58,
-            }"
-            class="chart-bar-anim pointer-events-none"
-          />
-          <text
-            v-if="bar.day === 1 || bar.day % 5 === 0 || bar.day === dailyBars.length"
-            :x="bar.cx"
-            :y="SVG_H - 6"
-            text-anchor="middle"
-            class="font-mono-tabular text-[10px] pointer-events-none"
-            :fill="bar.isSelected ? 'var(--ink-primary)' : 'var(--ink-muted)'"
-          >
-            {{ bar.day }}
-          </text>
-        </g>
-      </svg>
 
-      <div class="flex items-center justify-between gap-4 text-[11px] text-[var(--ink-muted)] mt-1">
-        <span>活跃消费 {{ dailySeries.activeDays }} 天</span>
-        <span v-if="dailySeries.peakDay && dailySeries.peakDay.expense > 0" class="font-mono-tabular">
-          峰值：{{ selectedMonth }}月{{ dailySeries.peakDay.day }}日 ({{ formatYuan(dailySeries.peakDay.expense) }})
-        </span>
+          <!-- 悬停高亮竖柱背景 -->
+          <g v-for="pt in monthlyBars" :key="pt.key">
+            <rect
+              :x="pt.cx - 32"
+              :y="PAD_T"
+              width="64"
+              :height="PLOT_H"
+              rx="10"
+              :fill="hoverMonthIdx === pt.idx || pt.isCurrent ? 'var(--paper-subtle)' : 'transparent'"
+              class="cursor-pointer transition-colors duration-150"
+              @mouseenter="hoverMonthIdx = pt.idx"
+              @mouseleave="hoverMonthIdx = null"
+              @click="emit('selectMonth', pt.year, pt.month)"
+            />
+            <line
+              v-if="hoverMonthIdx === pt.idx"
+              :x1="pt.cx"
+              :x2="pt.cx"
+              :y1="PAD_T"
+              :y2="PAD_T + PLOT_H"
+              stroke="var(--border-divider)"
+              stroke-dasharray="2 3"
+              class="pointer-events-none"
+            />
+            <!-- 收入柱 -->
+            <rect
+              v-if="pt.incH > 0"
+              :x="pt.incX"
+              :y="pt.incY"
+              :width="pt.barW"
+              :height="pt.incH"
+              rx="4"
+              fill="var(--accent-moss)"
+              :style="{ animationDelay: `${pt.idx * 50}ms`, opacity: pt.isCurrent || hoverMonthIdx === pt.idx ? 0.95 : 0.65 }"
+              class="chart-bar-anim pointer-events-none transition-opacity duration-150"
+            />
+            <!-- 支出柱 -->
+            <rect
+              v-if="pt.expH > 0"
+              :x="pt.expX"
+              :y="pt.expY"
+              :width="pt.barW"
+              :height="pt.expH"
+              rx="4"
+              fill="var(--accent-warm)"
+              :style="{ animationDelay: `${pt.idx * 50 + 35}ms`, opacity: pt.isCurrent || hoverMonthIdx === pt.idx ? 1 : 0.72 }"
+              class="chart-bar-anim pointer-events-none transition-opacity duration-150"
+            />
+            <text
+              :x="pt.cx"
+              :y="SVG_H - 6"
+              text-anchor="middle"
+              class="font-mono-tabular text-[11px] pointer-events-none"
+              :fill="pt.isCurrent || hoverMonthIdx === pt.idx ? 'var(--ink-primary)' : 'var(--ink-muted)'"
+              :font-weight="pt.isCurrent || hoverMonthIdx === pt.idx ? '600' : '400'"
+            >
+              {{ pt.shortLabel }}
+            </text>
+          </g>
+
+          <!-- 结余折线叠加 -->
+          <path
+            v-if="balancePath"
+            :d="balancePath"
+            fill="none"
+            stroke="var(--ink-primary)"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            class="chart-line-anim pointer-events-none opacity-75"
+          />
+          <circle
+            v-for="pt in monthlyBars"
+            :key="`dot-${pt.key}`"
+            :cx="pt.cx"
+            :cy="pt.balY"
+            :r="hoverMonthIdx === pt.idx || pt.isCurrent ? 4 : 2.5"
+            fill="var(--paper-elevated)"
+            stroke="var(--ink-primary)"
+            stroke-width="1.8"
+            class="pointer-events-none transition-[r] duration-150"
+          />
+        </svg>
+
+        <div class="flex items-center justify-end gap-4 text-[11px] text-[var(--ink-muted)] mt-1">
+          <span class="inline-flex items-center gap-1.5">
+            <span class="w-2 h-2 rounded-xs bg-[var(--accent-moss)]" /> 收入
+          </span>
+          <span class="inline-flex items-center gap-1.5">
+            <span class="w-2 h-2 rounded-xs bg-[var(--accent-warm)]" /> 支出
+          </span>
+          <span class="inline-flex items-center gap-1.5">
+            <span class="w-2.5 h-0.5 bg-[var(--ink-primary)]" /> 结余轨迹
+          </span>
+        </div>
       </div>
-    </div>
+
+      <!-- 视图 2：本月逐日支出脉冲 -->
+      <div v-else key="daily" class="relative flex-1 flex flex-col justify-end">
+        <div
+          v-if="hoveredDailyPopover"
+          class="pointer-events-none absolute top-0 z-20 -translate-x-1/2 px-2.5 py-1 rounded-lg bg-[var(--paper-elevated)]/95 backdrop-blur-sm border border-[var(--border-divider)] shadow-md text-[10.5px] font-mono-tabular whitespace-nowrap transition-[left] duration-150"
+          :style="{ left: `${hoveredDailyPopover.leftPct}%` }"
+        >
+          <span class="font-semibold text-[var(--ink-primary)]">
+            {{ selectedMonth }}/{{ hoveredDailyPopover.bar.day }}
+          </span>
+          <span class="text-[var(--accent-warm)] ml-1.5">
+            {{ formatYuan(hoveredDailyPopover.bar.expense) }}
+          </span>
+          <span v-if="hoveredDailyPopover.bar.count > 0" class="text-[var(--ink-muted)] ml-1">
+            · {{ hoveredDailyPopover.bar.count }}笔
+          </span>
+        </div>
+
+        <svg :viewBox="`0 0 ${SVG_W} ${SVG_H}`" class="w-full h-[186px] overflow-visible" role="img" aria-label="本月逐日消费柱状图">
+          <line
+            :x1="PAD_L"
+            :x2="SVG_W - PAD_R"
+            :y1="PAD_T + PLOT_H"
+            :y2="PAD_T + PLOT_H"
+            stroke="var(--border-divider)"
+          />
+          <g v-if="avgLineY !== null">
+            <line
+              :x1="PAD_L"
+              :x2="SVG_W - PAD_R"
+              :y1="avgLineY"
+              :y2="avgLineY"
+              stroke="var(--accent-moss)"
+              stroke-width="1.2"
+              stroke-dasharray="4 4"
+              opacity="0.7"
+            />
+            <text
+              :x="SVG_W - PAD_R"
+              :y="Math.max(PAD_T + 10, avgLineY - 5)"
+              text-anchor="end"
+              fill="var(--accent-moss)"
+              class="font-mono-tabular text-[10px]"
+            >
+              日均 {{ formatYuan(dailySeries.avgDailyExpense, false) }}
+            </text>
+          </g>
+
+          <g v-for="bar in dailyBars" :key="bar.dateKey">
+            <rect
+              :x="bar.x - 2"
+              :y="PAD_T"
+              :width="bar.w + 4"
+              :height="PLOT_H"
+              fill="transparent"
+              class="cursor-pointer"
+              @mouseenter="hoverDayIdx = bar.idx"
+              @mouseleave="hoverDayIdx = null"
+              @click="emit('selectDay', activeDateKey === bar.dateKey ? '' : bar.dateKey)"
+            />
+            <line
+              v-if="hoverDayIdx === bar.idx"
+              :x1="bar.cx"
+              :x2="bar.cx"
+              :y1="PAD_T"
+              :y2="PAD_T + PLOT_H"
+              stroke="var(--border-divider)"
+              stroke-dasharray="2 3"
+              class="pointer-events-none"
+            />
+            <rect
+              :x="bar.x"
+              :y="bar.y"
+              :width="bar.w"
+              :height="bar.h"
+              rx="3"
+              :fill="
+                bar.isSelected
+                  ? 'var(--ink-primary)'
+                  : bar.expense <= 0
+                    ? 'var(--border-subtle)'
+                    : 'var(--accent-warm)'
+              "
+              :style="{
+                animationDelay: `${bar.idx * 12}ms`,
+                opacity:
+                  bar.expense <= 0
+                    ? 0.7
+                    : bar.isSelected || bar.isPeak || hoverDayIdx === bar.idx
+                      ? 1
+                      : 0.58,
+              }"
+              class="chart-bar-anim pointer-events-none transition-opacity duration-150"
+            />
+            <text
+              v-if="bar.day === 1 || bar.day % 5 === 0 || bar.day === dailyBars.length"
+              :x="bar.cx"
+              :y="SVG_H - 6"
+              text-anchor="middle"
+              class="font-mono-tabular text-[10px] pointer-events-none"
+              :fill="bar.isSelected ? 'var(--ink-primary)' : 'var(--ink-muted)'"
+            >
+              {{ bar.day }}
+            </text>
+          </g>
+        </svg>
+
+        <div class="flex items-center justify-between gap-4 text-[11px] text-[var(--ink-muted)] mt-1">
+          <span>活跃消费 {{ dailySeries.activeDays }} 天</span>
+          <span v-if="dailySeries.peakDay && dailySeries.peakDay.expense > 0" class="font-mono-tabular">
+            峰值：{{ selectedMonth }}月{{ dailySeries.peakDay.day }}日 ({{ formatYuan(dailySeries.peakDay.expense) }})
+          </span>
+        </div>
+      </div>
+    </Transition>
   </section>
 </template>

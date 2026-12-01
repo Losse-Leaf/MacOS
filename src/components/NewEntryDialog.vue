@@ -37,10 +37,7 @@ watch(
     if (open) {
       titleInput.value = ''
       contentInput.value = ''
-      category.value =
-        appStore.activeSpace === 'gallery' && appStore.galleryCategory !== 'all'
-          ? appStore.galleryCategory
-          : 'daily'
+      category.value = 'daily'
       locationInput.value = appStore.profile.current_city || appStore.profile.location || ''
       occurredLocal.value = toDatetimeLocalValue()
       isPrivate.value = appStore.activeSpace === 'journal' && appStore.journalFilter === 'private'
@@ -198,6 +195,9 @@ async function submit() {
           >
             {{ cat.label }}
           </button>
+          <span v-if="category !== 'daily'" class="ml-1 text-[11px] text-[var(--ink-muted)]">
+            同步至 Vesper Space 展区
+          </span>
         </div>
 
         <input

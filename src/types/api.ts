@@ -91,6 +91,32 @@ export interface GlobalStats {
   current_month: number
 }
 
+export interface AnnualAlmanacPrologue {
+  total_entries: number
+  total_words: number
+  active_days: number
+  first_date: string
+  last_date: string
+  wishes_fulfilled: number
+  tx_count: number
+}
+
+export interface AnnualAlmanacFinances {
+  total_income: number
+  total_expense: number
+  balance: number
+  wish_expenses: number
+  wish_spending_ratio: number
+  categories: Record<string, number>
+}
+
+export interface AnnualAlmanacSummary {
+  year: number
+  prologue: AnnualAlmanacPrologue
+  wishes: Wish[]
+  finances: AnnualAlmanacFinances
+}
+
 export interface Attachment {
   id: number
   object_key: string

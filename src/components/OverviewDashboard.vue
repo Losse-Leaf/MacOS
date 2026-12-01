@@ -6,7 +6,9 @@ import {
   BookOpen,
   Calendar,
   CreditCard,
-  Image as ImageIcon,
+  ExternalLink,
+  Feather,
+  History,
   Layers,
   Plus,
   RefreshCw,
@@ -16,6 +18,7 @@ import {
 } from 'lucide-vue-next'
 import { useAnimatedNumber } from '../composables/useAnimatedNumber'
 import { api } from '../services/api'
+import { openExternalUrl } from '../services/credentials'
 import {
   activeInstallmentsCount,
   appStore,
@@ -36,20 +39,25 @@ import {
 } from '../utils/currency'
 import {
   buildDailySeries,
+  buildEditorialStats,
   buildForeignBreakdown,
   buildMonthlyTrend,
   computeMoMDelta,
   computeSavingsRate,
+  estimateReadingStats,
+  type HeatmapCell,
 } from '../utils/dashboardMetrics'
 import {
   beijingDateParts,
   categoryColorVar,
   compactListDate,
   deriveDisplayTitle,
+  deriveExcerpt,
   formatBeijingISO,
   formatYuan,
   inferQuickLedgerCategory,
   parseOccurredDate,
+  VESPER_SPACE_URL,
 } from '../utils/format'
 import ActivityHeatmapCard from './dashboard/ActivityHeatmapCard.vue'
 import CashflowTrendChart from './dashboard/CashflowTrendChart.vue'
@@ -154,11 +162,6 @@ const thisMonthEntriesCount = computed(() => {
   }).length
 })
 
-const totalPhotosCount = computed(() => {
-  if (appStore.stats.total_photos > 0) return appStore.stats.total_photos
-  return appStore.entries.reduce((sum, e) => sum + (e.attachments?.length ?? 0), 0)
-})
-
 const foreignMonthBreakdown = computed(() =>
   buildForeignBreakdown(appStore.transactions, nowParts.value.year, nowParts.value.month),
 )
@@ -177,10 +180,34 @@ const donutItems = computed(() => {
     }))
 })
 
-// 最近影像胶片带（取含图的最近 6 篇）
-const recentPhotoEntries = computed(() =>
-  appStore.entries.filter((e) => e.attachments && e.attachments.length > 0).slice(0, 6),
+// 岁时与手记写作纵览
+const editorialStats = computed(() =>
+  buildEditorialStats(appStore.entries, nowParts.value.year),
 )
+const yearTotalWords = computed(
+  () => appStore.almanac?.prologue.total_words || editorialStats.value.totalWords,
+)
+const yearActiveDays = computed(
+  () => appStore.almanac?.prologue.active_days || editorialStats.value.activeRecordingDays,
+)
+const hoveredSparkIdx = ref<number | null>(null)
+
+function handleHeatmapDaySelect(cell: HeatmapCell) {
+  const matchedEntry = appStore.entries.find((e) => {
+    const p = parseOccurredDate(e.occurred_at)
+    return p.valid && p.dateKey === cell.dateKey
+  })
+  if (matchedEntry) {
+    void selectEntry(matchedEntry.id, true)
+    return
+  }
+  const [y, m] = cell.dateKey.split('-').map(Number)
+  if (y && m) {
+    void openLedgerMonth(y, m)
+  } else {
+    selectSpace('ledger')
+  }
+}
 
 // 心愿统计
 const fulfilledWishesCount = computed(
@@ -432,14 +459,21 @@ function handleDonutSelect() {
 
             <div class="flex items-end justify-between gap-2">
               <span class="text-[11px] text-[var(--ink-muted)] font-mono-tabular">
-                影像 {{ totalPhotosCount }} 张
+                <template v-if="hoveredSparkIdx !== null">
+                  近第 {{ 8 - hoveredSparkIdx }} 周 · {{ entriesSparkBars[hoveredSparkIdx]?.count ?? 0 }} 篇
+                </template>
+                <template v-else>
+                  累计写作 {{ yearTotalWords.toLocaleString('zh-CN') }} 字
+                </template>
               </span>
-              <div class="flex items-end gap-1 h-7" aria-hidden="true">
+              <div class="flex items-end gap-1 h-7">
                 <span
                   v-for="b in entriesSparkBars"
                   :key="b.idx"
-                  class="w-1.5 rounded-full bg-[var(--accent-moss)]/75 chart-bar-anim"
+                  class="w-1.5 rounded-full bg-[var(--accent-moss)]/75 hover:bg-[var(--accent-moss)] chart-bar-anim transition-colors cursor-pointer"
                   :style="{ height: `${b.heightPct}%`, animationDelay: `${b.idx * 40}ms` }"
+                  @mouseenter="hoveredSparkIdx = b.idx"
+                  @mouseleave="hoveredSparkIdx = null"
                 />
               </div>
             </div>
@@ -505,55 +539,96 @@ function handleDonutSelect() {
           </div>
         </section>
 
-        <!-- Row 3：26 周轨迹热力图 + 影像胶片带 / 那年今日 -->
+        <!-- Row 3：26 周轨迹热力图 + 岁时手记 · 笔耕与往年今日 -->
         <section class="bento-split-grid stagger-grid">
           <div class="bento-col-7">
-            <ActivityHeatmapCard :entries="appStore.entries" :transactions="appStore.transactions" />
+            <ActivityHeatmapCard
+              :entries="appStore.entries"
+              :transactions="appStore.transactions"
+              @select-day="handleHeatmapDaySelect"
+            />
           </div>
 
-          <article class="bento-col-5 bento-card p-5 flex flex-col gap-3.5 justify-between">
-            <header class="flex items-center justify-between gap-2">
+          <article class="bento-col-5 bento-card p-5 flex flex-col gap-3 justify-between">
+            <header class="flex items-start justify-between gap-2">
               <div>
                 <h3 class="font-serif-editorial text-[15.5px] font-semibold text-[var(--ink-primary)] flex items-center gap-2">
-                  <ImageIcon class="w-4 h-4 text-[var(--tag-photography)]" />
-                  <span>近期胶片墙</span>
+                  <Feather class="w-4 h-4 text-[var(--accent-moss)]" />
+                  <span>岁时笔耕与往年今日</span>
                 </h3>
-                <p class="text-[11.5px] text-[var(--ink-muted)] mt-0.5">
-                  {{ appStore.onThisDayEntries.length > 0 ? `那年今日有 ${appStore.onThisDayEntries.length} 篇记忆` : '点击缩略图直达档案详情' }}
+                <p class="font-mono-tabular text-[11px] text-[var(--ink-muted)] mt-0.5">
+                  {{ nowParts.year }} 年已记录 {{ yearActiveDays }} 天 · 共 {{ yearTotalWords.toLocaleString('zh-CN') }} 字
                 </p>
               </div>
               <button
                 type="button"
-                class="text-[11.5px] text-[var(--accent-warm)] hover:underline cursor-pointer"
-                @click="selectSpace('gallery')"
+                class="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[var(--paper-subtle)] border border-[var(--border-subtle)] hover:border-[var(--accent-warm)]/40 text-[11px] text-[var(--ink-secondary)] hover:text-[var(--accent-warm)] transition-colors cursor-pointer shrink-0"
+                title="访问 Vesper Space 独立影像展馆"
+                @click="openExternalUrl(VESPER_SPACE_URL)"
               >
-                全部影像 →
+                <span>影像展馆</span>
+                <ExternalLink class="w-3 h-3" />
               </button>
             </header>
 
-            <div v-if="recentPhotoEntries.length === 0" class="flex-1 flex flex-col items-center justify-center gap-1.5 py-6 text-[var(--ink-muted)] text-[12px]">
-              <ImageIcon class="w-6 h-6 opacity-35" />
-              <span>记录带照片的散页后将在此呈片</span>
+            <!-- 那年今日亮点条 -->
+            <button
+              v-if="appStore.onThisDayEntries.length > 0"
+              type="button"
+              class="p-2.5 rounded-xl bg-[var(--accent-warm-soft)]/70 border border-[var(--accent-warm)]/25 hover:border-[var(--accent-warm)]/55 text-left transition-all cursor-pointer flex items-center gap-2.5 group"
+              @click="selectEntry(appStore.onThisDayEntries[0].id, true)"
+            >
+              <span class="w-7 h-7 rounded-lg bg-[var(--paper-elevated)] text-[var(--accent-warm)] flex items-center justify-center shrink-0">
+                <History class="w-3.5 h-3.5" />
+              </span>
+              <div class="min-w-0 flex-1">
+                <div class="text-[11px] font-medium text-[var(--accent-warm)] flex items-center justify-between gap-2">
+                  <span>往年今日 · {{ compactListDate(appStore.onThisDayEntries[0].occurred_at) }}</span>
+                  <span class="opacity-75 font-mono-tabular">共 {{ appStore.onThisDayEntries.length }} 篇</span>
+                </div>
+                <div class="text-[12.5px] font-medium text-[var(--ink-primary)] truncate group-hover:text-[var(--accent-warm)] transition-colors">
+                  {{ deriveDisplayTitle(appStore.onThisDayEntries[0]) }}
+                </div>
+              </div>
+            </button>
+
+            <!-- 最近手记卡片流 -->
+            <div v-if="editorialStats.recentStories.length === 0" class="flex-1 flex flex-col items-center justify-center gap-1.5 py-5 text-[var(--ink-muted)] text-[12px]">
+              <BookOpen class="w-6 h-6 opacity-35" />
+              <span>写下第一篇散页手记，留住此刻脉络</span>
             </div>
 
-            <div v-else class="grid grid-cols-3 gap-2">
+            <div v-else class="flex flex-col divide-y divide-[var(--border-subtle)]">
               <button
-                v-for="entry in recentPhotoEntries"
-                :key="entry.id"
+                v-for="story in editorialStats.recentStories.slice(0, 3)"
+                :key="story.id"
                 type="button"
-                class="group relative aspect-[4/3] rounded-xl overflow-hidden bg-[var(--paper-subtle)] border border-[var(--border-subtle)] cursor-pointer"
-                :title="deriveDisplayTitle(entry)"
-                @click="selectEntry(entry.id, true)"
+                class="py-2 first:pt-0.5 last:pb-0 flex items-center gap-3 text-left hover:bg-[var(--paper-subtle)]/45 rounded-lg px-2 -mx-2 transition-colors cursor-pointer group"
+                @click="selectEntry(story.id, true)"
               >
                 <img
-                  :src="mediaUrl(entry.attachments[0].thumbnail_url || entry.attachments[0].url)"
-                  :alt="deriveDisplayTitle(entry)"
+                  v-if="story.attachments.length > 0"
+                  :src="mediaUrl(story.attachments[0].thumbnail_url || story.attachments[0].url)"
+                  :alt="deriveDisplayTitle(story)"
                   loading="lazy"
-                  class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                  class="w-10 h-10 rounded-lg object-cover border border-[var(--border-subtle)] shrink-0 group-hover:scale-105 transition-transform duration-200"
                 />
-                <span class="absolute inset-x-0 bottom-0 px-1.5 py-1 bg-gradient-to-t from-black/65 to-transparent text-[10px] text-white truncate text-left">
-                  {{ deriveDisplayTitle(entry) }}
-                </span>
+                <div class="min-w-0 flex-1">
+                  <div class="text-[12.5px] font-medium text-[var(--ink-primary)] truncate group-hover:text-[var(--accent-warm)] transition-colors">
+                    {{ deriveDisplayTitle(story) }}
+                  </div>
+                  <div class="text-[11px] text-[var(--ink-muted)] truncate mt-0.5">
+                    {{ deriveExcerpt(story) || (story.attachments.length > 0 ? `含 ${story.attachments.length} 张影像 · 已投影展馆` : '纯净散页记录') }}
+                  </div>
+                </div>
+                <div class="text-right shrink-0 font-mono-tabular">
+                  <div class="text-[10.5px] text-[var(--ink-secondary)]">
+                    {{ compactListDate(story.occurred_at) }}
+                  </div>
+                  <div class="text-[10px] text-[var(--ink-muted)]">
+                    {{ estimateReadingStats(story).charCount }} 字
+                  </div>
+                </div>
               </button>
             </div>
           </article>

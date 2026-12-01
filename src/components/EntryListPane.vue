@@ -232,7 +232,7 @@ onBeforeUnmount(() => {
           :key="item.entry.id"
           :data-entry-id="item.entry.id"
           type="button"
-          class="journal-item"
+          class="group journal-item"
           :class="appStore.selectedEntryId === item.entry.id ? 'journal-item-active' : 'journal-item-idle'"
           @click="selectEntry(item.entry.id)"
         >
@@ -278,7 +278,7 @@ onBeforeUnmount(() => {
               :src="mediaUrl(item.entry.attachments[0].thumbnail_url || item.entry.attachments[0].url)"
               :alt="item.entry.attachments[0].original_filename || '散页配图'"
               loading="lazy"
-              class="w-full h-full object-cover"
+              class="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
             />
             <span
               v-if="item.entry.attachments.length > 1"
@@ -333,7 +333,11 @@ onBeforeUnmount(() => {
 @reference "../styles/main.css";
 
 .journal-item {
-  @apply relative w-full flex items-start gap-2.5 p-2.5 rounded-xl border transition-all duration-100 cursor-pointer;
+  @apply relative w-full flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, transform 150ms var(--ease-smooth), box-shadow 180ms ease;
+}
+.journal-item:active {
+  transform: scale(0.99);
 }
 .journal-item-idle {
   @apply border-transparent bg-transparent hover:bg-[var(--paper-subtle)]/75;
@@ -341,5 +345,15 @@ onBeforeUnmount(() => {
 .journal-item-active {
   @apply bg-[var(--paper-elevated)] border-[var(--border-divider)];
   box-shadow: var(--shadow-card);
+}
+.journal-item-active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 20%;
+  bottom: 20%;
+  width: 3px;
+  border-radius: 9999px;
+  background-color: var(--accent-warm);
 }
 </style>

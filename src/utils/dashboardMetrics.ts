@@ -1,6 +1,6 @@
-import type { LifeEntry, Transaction } from '../types/api'
+import type { InstallmentPlanSummary, LifeEntry, Transaction, Wish } from '../types/api'
 import { isForeignCurrency, normalizeCurrency } from './currency'
-import { beijingDateParts, parseOccurredDate } from './format'
+import { beijingDateParts, isSpaceExhibitionCategory, parseOccurredDate } from './format'
 
 export interface MonthlyTrendPoint {
   key: string
@@ -409,4 +409,293 @@ export function computeMoMDelta(
 export function computeSavingsRate(income: number, expense: number): number | null {
   if (income <= 0) return null
   return Math.round(((income - expense) / income) * 100)
+}
+
+export interface TargetDaysDelta {
+  days: number
+  label: string
+  isOverdue: boolean
+}
+
+export function computeTargetDaysDelta(
+  targetDate?: string | null,
+  now: Date = new Date(),
+): TargetDaysDelta | null {
+  const parsed = parseOccurredDate(targetDate)
+  if (!parsed.valid) return null
+  const targetUtc = Date.UTC(Number(parsed.year), Number(parsed.month) - 1, Number(parsed.day))
+  const nowBj = beijingDateParts(now)
+  const nowUtc = Date.UTC(nowBj.year, nowBj.month - 1, nowBj.day)
+  const days = Math.round((targetUtc - nowUtc) / 86_400_000)
+  if (days === 0) {
+    return { days: 0, label: '就在今日', isOverdue: false }
+  }
+  if (days > 0) {
+    return { days, label: `距目标 ${days} 天`, isOverdue: false }
+  }
+  return { days, label: `已逾 ${Math.abs(days)} 天`, isOverdue: true }
+}
+
+export interface WishlistKindBucket {
+  kind: 'item' | 'travel' | 'milestone'
+  label: string
+  colorVar: string
+  count: number
+  wantingCount: number
+  budgetCents: number
+  share: number
+}
+
+export interface WishlistInsights {
+  total: number
+  wantingCount: number
+  fulfilledCount: number
+  relinquishedCount: number
+  fulfillmentRate: number
+  pendingBudgetCents: number
+  fulfilledBudgetCents: number
+  fulfilledActualCents: number
+  savingsDeltaCents: number
+  kindBuckets: WishlistKindBucket[]
+  nearestTarget: { wish: Wish; delta: TargetDaysDelta } | null
+}
+
+const WISH_KIND_META: {
+  kind: 'item' | 'travel' | 'milestone'
+  label: string
+  colorVar: string
+}[] = [
+  { kind: 'item', label: '好物', colorVar: 'var(--accent-warm)' },
+  { kind: 'travel', label: '旅程', colorVar: 'var(--accent-moss)' },
+  { kind: 'milestone', label: '里程碑', colorVar: 'var(--spectrum-subscription)' },
+]
+
+export function buildWishlistInsights(
+  wishes: Wish[],
+  now: Date = new Date(),
+): WishlistInsights {
+  let wantingCount = 0
+  let fulfilledCount = 0
+  let relinquishedCount = 0
+  let pendingBudgetCents = 0
+  let fulfilledBudgetCents = 0
+  let fulfilledActualCents = 0
+  let totalBudgetCents = 0
+
+  const bucketMap = new Map<
+    'item' | 'travel' | 'milestone',
+    { count: number; wantingCount: number; budgetCents: number }
+  >([
+    ['item', { count: 0, wantingCount: 0, budgetCents: 0 }],
+    ['travel', { count: 0, wantingCount: 0, budgetCents: 0 }],
+    ['milestone', { count: 0, wantingCount: 0, budgetCents: 0 }],
+  ])
+
+  let nearestTarget: { wish: Wish; delta: TargetDaysDelta } | null = null
+
+  for (const w of wishes) {
+    const status = (w.status || 'wanting').toLowerCase()
+    const isWanting = !status || status === 'wanting' || status === 'pending' || status === 'shelved'
+    const budget = Math.max(0, w.budget ?? 0)
+    const actual = Math.max(0, w.actual_cost ?? 0)
+    totalBudgetCents += budget
+
+    const k = (w.kind === 'travel' || w.kind === 'milestone' ? w.kind : 'item') as
+      | 'item'
+      | 'travel'
+      | 'milestone'
+    const b = bucketMap.get(k)!
+    b.count += 1
+    b.budgetCents += budget
+
+    if (isWanting) {
+      wantingCount += 1
+      b.wantingCount += 1
+      pendingBudgetCents += budget
+      const delta = computeTargetDaysDelta(w.target_date, now)
+      if (delta) {
+        if (!nearestTarget || delta.days < nearestTarget.delta.days) {
+          nearestTarget = { wish: w, delta }
+        }
+      }
+    } else if (status === 'fulfilled') {
+      fulfilledCount += 1
+      fulfilledBudgetCents += budget
+      fulfilledActualCents += actual
+    } else if (status === 'relinquished') {
+      relinquishedCount += 1
+    }
+  }
+
+  const total = wishes.length
+  const resolvedBase = total - relinquishedCount
+  const fulfillmentRate =
+    resolvedBase > 0 ? Math.round((fulfilledCount / resolvedBase) * 100) : 0
+
+  const kindBuckets: WishlistKindBucket[] = WISH_KIND_META.map((meta) => {
+    const data = bucketMap.get(meta.kind)!
+    const share =
+      totalBudgetCents > 0
+        ? data.budgetCents / totalBudgetCents
+        : total > 0
+          ? data.count / total
+          : 0
+    return {
+      kind: meta.kind,
+      label: meta.label,
+      colorVar: meta.colorVar,
+      count: data.count,
+      wantingCount: data.wantingCount,
+      budgetCents: data.budgetCents,
+      share,
+    }
+  })
+
+  return {
+    total,
+    wantingCount,
+    fulfilledCount,
+    relinquishedCount,
+    fulfillmentRate,
+    pendingBudgetCents,
+    fulfilledBudgetCents,
+    fulfilledActualCents,
+    savingsDeltaCents: fulfilledBudgetCents - fulfilledActualCents,
+    kindBuckets,
+    nearestTarget,
+  }
+}
+
+export interface InstallmentInsights {
+  activeCount: number
+  settledCount: number
+  overdueCount: number
+  totalPrincipal: number
+  paidPrincipal: number
+  remainingPrincipal: number
+  totalFee: number
+  paidFee: number
+  remainingFee: number
+  overallProgressPct: number
+  nextDuePlan: InstallmentPlanSummary | null
+}
+
+export function buildInstallmentInsights(
+  plans: InstallmentPlanSummary[],
+): InstallmentInsights {
+  let activeCount = 0
+  let settledCount = 0
+  let overdueCount = 0
+  let totalPrincipal = 0
+  let paidPrincipal = 0
+  let remainingPrincipal = 0
+  let totalFee = 0
+  let paidFee = 0
+  let remainingFee = 0
+  let nextDuePlan: InstallmentPlanSummary | null = null
+
+  for (const p of plans) {
+    totalPrincipal += Math.max(0, p.principal ?? 0)
+    paidPrincipal += Math.max(0, p.paid_principal ?? 0)
+    remainingPrincipal += Math.max(0, p.remaining_principal ?? 0)
+    totalFee += Math.max(0, p.total_fee ?? 0)
+    paidFee += Math.max(0, p.paid_fee ?? 0)
+    remainingFee += Math.max(0, p.remaining_fee ?? 0)
+
+    if (p.status === 'settled') {
+      settledCount += 1
+      continue
+    }
+
+    activeCount += 1
+    if (p.is_overdue) overdueCount += 1
+
+    if (p.next_due_date) {
+      if (!nextDuePlan || !nextDuePlan.next_due_date) {
+        nextDuePlan = p
+      } else {
+        const curTs = parseOccurredDate(p.next_due_date).timestamp
+        const bestTs = parseOccurredDate(nextDuePlan.next_due_date).timestamp
+        if (curTs > 0 && (bestTs <= 0 || curTs < bestTs)) {
+          nextDuePlan = p
+        }
+      }
+    }
+  }
+
+  const totalDue = totalPrincipal + totalFee
+  const totalPaid = paidPrincipal + paidFee
+  const overallProgressPct =
+    totalDue > 0 ? Math.min(100, Math.round((totalPaid / totalDue) * 100)) : 0
+
+  return {
+    activeCount,
+    settledCount,
+    overdueCount,
+    totalPrincipal,
+    paidPrincipal,
+    remainingPrincipal,
+    totalFee,
+    paidFee,
+    remainingFee,
+    overallProgressPct,
+    nextDuePlan,
+  }
+}
+
+export function estimateReadingStats(
+  entry: Pick<LifeEntry, 'title' | 'content'>,
+): { charCount: number; readingMinutes: number } {
+  const combined = `${entry.title ?? ''} ${entry.content ?? ''}`.replace(/\s+/g, '')
+  const charCount = combined.length
+  const readingMinutes = charCount === 0 ? 0 : Math.max(1, Math.ceil(charCount / 320))
+  return { charCount, readingMinutes }
+}
+
+export interface EditorialStats {
+  yearEntriesCount: number
+  totalWords: number
+  photoEntriesCount: number
+  spaceSyncedCount: number
+  activeRecordingDays: number
+  recentStories: LifeEntry[]
+}
+
+export function buildEditorialStats(
+  entries: LifeEntry[],
+  year: number,
+): EditorialStats {
+  const yStr = String(year)
+  let yearEntriesCount = 0
+  let totalWords = 0
+  let photoEntriesCount = 0
+  let spaceSyncedCount = 0
+  const yearDays = new Set<string>()
+
+  for (const e of entries) {
+    const p = parseOccurredDate(e.occurred_at)
+    const { charCount } = estimateReadingStats(e)
+    totalWords += charCount
+    if ((e.attachments?.length ?? 0) > 0) photoEntriesCount += 1
+    if ((e.attachments?.length ?? 0) > 0 || isSpaceExhibitionCategory(e.category)) {
+      spaceSyncedCount += 1
+    }
+    if (p.valid && p.year === yStr) {
+      yearEntriesCount += 1
+      yearDays.add(p.dateKey)
+    }
+  }
+
+  const recentStories = [...entries]
+    .sort((a, b) => parseOccurredDate(b.occurred_at).timestamp - parseOccurredDate(a.occurred_at).timestamp)
+    .slice(0, 4)
+
+  return {
+    yearEntriesCount,
+    totalWords,
+    photoEntriesCount,
+    spaceSyncedCount,
+    activeRecordingDays: yearDays.size,
+    recentStories,
+  }
 }

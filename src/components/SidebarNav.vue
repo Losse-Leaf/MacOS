@@ -2,13 +2,11 @@
 import { computed } from 'vue'
 import {
   BookOpen,
-  Camera,
-  Coffee,
   CreditCard,
-  Film,
-  Image as ImageIcon,
+  ExternalLink,
+  History,
   LayoutDashboard,
-  Map as MapIcon,
+  Lock,
   Monitor,
   Moon,
   PanelLeftClose,
@@ -21,17 +19,19 @@ import {
 import {
   activeInstallmentsCount,
   appStore,
-  categoryEntriesCount,
+  dailyEntriesCount,
+  privateEntriesCount,
   selectSpace,
   setThemeMode,
   toggleSidebar,
-  totalGalleryCount,
   triggerPrimaryCreate,
   wantingWishesCount,
+  type JournalFilter,
 } from '../stores/appStore'
-import type { EntryCategory, ThemeMode } from '../types/api'
+import type { ThemeMode } from '../types/api'
+import { openExternalUrl } from '../services/credentials'
 import { updaterState } from '../services/updater'
-import { beijingDateParts, formatEditorialDateBadge, formatYuan } from '../utils/format'
+import { beijingDateParts, formatEditorialDateBadge, formatYuan, VESPER_SPACE_URL } from '../utils/format'
 
 const todayStamp = computed(() => {
   const parts = beijingDateParts()
@@ -39,16 +39,16 @@ const todayStamp = computed(() => {
   return `${badge.monthShort} ${String(parts.day).padStart(2, '0')} · ${parts.year}`
 })
 
-const galleryMuseums: {
-  id: EntryCategory
+const journalSubFilters: {
+  id: JournalFilter
   label: string
-  colorVar: string
-  icon: typeof Camera
+  icon: typeof BookOpen
+  count: () => number
 }[] = [
-  { id: 'photography', label: '摄影', colorVar: 'var(--tag-photography)', icon: Camera },
-  { id: 'travel', label: '旅途', colorVar: 'var(--tag-travel)', icon: MapIcon },
-  { id: 'still_life', label: '静物', colorVar: 'var(--tag-still-life)', icon: Coffee },
-  { id: 'motion', label: '影像', colorVar: 'var(--tag-motion)', icon: Film },
+  { id: 'all', label: '全部印记', icon: BookOpen, count: () => appStore.entries.length },
+  { id: 'daily', label: '日常随笔', icon: Sparkles, count: () => dailyEntriesCount.value },
+  { id: 'private', label: '私密归档', icon: Lock, count: () => privateEntriesCount.value },
+  { id: 'on_this_day', label: '往年今日', icon: History, count: () => appStore.onThisDayEntries.length },
 ]
 
 function cycleTheme() {
@@ -150,17 +150,6 @@ function themeLabel(mode: ThemeMode): string {
         <button
           type="button"
           class="space-item"
-          :class="appStore.activeSpace === 'gallery' ? 'space-item-active' : 'space-item-idle'"
-          @click="selectSpace('gallery', { galleryCategory: 'all' })"
-        >
-          <ImageIcon class="w-4 h-4 shrink-0" :class="appStore.activeSpace === 'gallery' ? 'text-[var(--accent-warm)]' : 'text-[var(--ink-secondary)]'" />
-          <span class="flex-1 text-left">影像画廊</span>
-          <span class="space-count">{{ totalGalleryCount }}</span>
-        </button>
-
-        <button
-          type="button"
-          class="space-item"
           :class="appStore.activeSpace === 'ledger' ? 'space-item-active' : 'space-item-idle'"
           @click="selectSpace('ledger')"
         >
@@ -184,32 +173,53 @@ function themeLabel(mode: ThemeMode): string {
         </button>
       </section>
 
-      <!-- 画廊展区直达 -->
+      <!-- 散页快速视图 -->
       <section class="flex flex-col gap-1 pt-2 border-t border-[var(--border-subtle)]">
         <div class="px-2.5 pb-1 text-[10.5px] font-semibold tracking-[0.12em] text-[var(--ink-muted)]">
-          画廊分馆
+          手记视图
         </div>
 
         <button
-          v-for="item in galleryMuseums"
+          v-for="item in journalSubFilters"
           :key="item.id"
           type="button"
           class="space-subitem"
           :class="
-            appStore.activeSpace === 'gallery' && appStore.galleryCategory === item.id
+            appStore.activeSpace === 'journal' && appStore.journalFilter === item.id
               ? 'bg-[var(--paper-elevated)] text-[var(--ink-primary)] font-medium shadow-xs'
               : 'text-[var(--ink-secondary)] hover:bg-[var(--paper)]/60 hover:text-[var(--ink-primary)]'
           "
-          @click="selectSpace('gallery', { galleryCategory: item.id })"
+          @click="selectSpace('journal', { journalFilter: item.id })"
         >
-          <component :is="item.icon" class="w-3.5 h-3.5 shrink-0" :style="{ color: item.colorVar }" />
+          <component
+            :is="item.icon"
+            class="w-3.5 h-3.5 shrink-0"
+            :class="appStore.activeSpace === 'journal' && appStore.journalFilter === item.id ? 'text-[var(--accent-warm)]' : 'text-[var(--ink-muted)]'"
+          />
           <span class="flex-1 text-left">{{ item.label }}</span>
-          <span v-if="categoryEntriesCount(item.id) > 0" class="font-mono-tabular text-[11px] text-[var(--ink-muted)]">
-            {{ categoryEntriesCount(item.id) }}
+          <span v-if="item.count() > 0" class="font-mono-tabular text-[11px] text-[var(--ink-muted)]">
+            {{ item.count() }}
           </span>
         </button>
       </section>
     </nav>
+
+    <!-- 独立影像展馆外链 -->
+    <button
+      type="button"
+      class="mt-2 px-3 py-2 rounded-xl bg-[var(--paper-subtle)]/70 border border-[var(--border-subtle)] hover:border-[var(--accent-warm)]/40 hover:bg-[var(--paper-elevated)] text-left transition-all cursor-pointer group flex items-center justify-between gap-2"
+      title="在浏览器中打开 Vesper Space 摄影与影像独立展馆"
+      @click="openExternalUrl(VESPER_SPACE_URL)"
+    >
+      <div class="min-w-0 flex items-center gap-2">
+        <span class="w-2 h-2 rounded-full bg-[var(--accent-warm)]/75 group-hover:bg-[var(--accent-warm)] transition-colors shrink-0" />
+        <div class="min-w-0">
+          <div class="text-[12px] font-medium text-[var(--ink-primary)] truncate">Vesper Space</div>
+          <div class="text-[10.5px] text-[var(--ink-muted)] truncate">独立影像展馆</div>
+        </div>
+      </div>
+      <ExternalLink class="w-3.5 h-3.5 text-[var(--ink-muted)] group-hover:text-[var(--accent-warm)] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform shrink-0" />
+    </button>
 
     <!-- 本月实时支出微卡 -->
     <button
@@ -276,7 +286,11 @@ function themeLabel(mode: ThemeMode): string {
 @reference "../styles/main.css";
 
 .space-item {
-  @apply w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-[13.5px] transition-all duration-100 cursor-pointer;
+  @apply relative w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-[13.5px] cursor-pointer;
+  transition: background-color 140ms ease, color 140ms ease, transform 160ms var(--ease-smooth), box-shadow 180ms ease;
+}
+.space-item:active {
+  transform: scale(0.985);
 }
 .space-item-idle {
   @apply text-[var(--ink-primary)] hover:bg-[var(--paper)]/65;
@@ -285,10 +299,24 @@ function themeLabel(mode: ThemeMode): string {
   @apply bg-[var(--paper-elevated)] text-[var(--ink-primary)] font-semibold;
   box-shadow: var(--shadow-card);
 }
+.space-item-active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 22%;
+  bottom: 22%;
+  width: 3px;
+  border-radius: 9999px;
+  background-color: var(--accent-warm);
+}
 .space-count {
   @apply font-mono-tabular text-[11px] text-[var(--ink-muted)];
 }
 .space-subitem {
-  @apply w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[12.5px] transition-all duration-100 cursor-pointer;
+  @apply w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[12.5px] cursor-pointer;
+  transition: background-color 140ms ease, color 140ms ease, transform 140ms var(--ease-smooth);
+}
+.space-subitem:active {
+  transform: scale(0.985);
 }
 </style>

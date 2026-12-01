@@ -134,9 +134,10 @@ const centerDisplay = computed(() => {
             :stroke-dasharray="seg.dashArray"
             :stroke-dashoffset="seg.dashOffset"
             stroke-linecap="round"
-            class="cursor-pointer transition-[stroke-width,opacity] duration-200"
+            class="cursor-pointer transition-[stroke-width,opacity,filter] duration-200"
             :style="{
-              opacity: activeCategory && activeCategory !== seg.category ? 0.34 : 1,
+              opacity: activeCategory && activeCategory !== seg.category ? 0.32 : 1,
+              filter: activeCategory === seg.category ? 'drop-shadow(0 2px 6px rgba(25,23,22,0.18))' : 'none',
             }"
             @mouseenter="hoveredCategory = seg.category"
             @mouseleave="hoveredCategory = null"
@@ -157,13 +158,13 @@ const centerDisplay = computed(() => {
         </div>
       </div>
 
-      <!-- 交互式图例列表 -->
+      <!-- 交互式图例列表（附带底层比例微条） -->
       <div class="flex-1 w-full min-w-0 flex flex-col gap-1.5">
         <button
           v-for="seg in segments.slice(0, compact ? 5 : 7)"
           :key="seg.category"
           type="button"
-          class="w-full px-2.5 py-1.5 rounded-xl flex items-center gap-2 text-[12px] transition-colors cursor-pointer"
+          class="relative overflow-hidden w-full px-2.5 py-1.5 rounded-xl flex items-center gap-2 text-[12px] transition-colors cursor-pointer"
           :class="
             selectedCategory === seg.category || hoveredCategory === seg.category
               ? 'bg-[var(--paper-subtle)] text-[var(--ink-primary)] font-medium'
@@ -173,11 +174,19 @@ const centerDisplay = computed(() => {
           @mouseleave="hoveredCategory = null"
           @click="emit('select', selectedCategory === seg.category ? 'all' : seg.category)"
         >
-          <span class="w-2.5 h-2.5 rounded-full shrink-0" :style="{ backgroundColor: seg.color }" />
-          <span class="truncate">{{ seg.category }}</span>
-          <span class="flex-1" />
-          <span class="font-mono-tabular text-[11px] text-[var(--ink-muted)]">{{ seg.percent }}%</span>
-          <span class="font-mono-tabular text-[12px] text-[var(--ink-primary)] min-w-[66px] text-right">
+          <span
+            class="pointer-events-none absolute inset-y-0 left-0 origin-left transition-transform duration-300"
+            :style="{
+              width: '100%',
+              transform: `scaleX(${Math.max(0.04, Math.min(1, seg.ratio))})`,
+              backgroundColor: 'color-mix(in srgb, ' + seg.color + ' 11%, transparent)',
+            }"
+          />
+          <span class="relative z-10 w-2.5 h-2.5 rounded-full shrink-0" :style="{ backgroundColor: seg.color }" />
+          <span class="relative z-10 truncate">{{ seg.category }}</span>
+          <span class="relative z-10 flex-1" />
+          <span class="relative z-10 font-mono-tabular text-[11px] text-[var(--ink-muted)]">{{ seg.percent }}%</span>
+          <span class="relative z-10 font-mono-tabular text-[12px] text-[var(--ink-primary)] min-w-[66px] text-right">
             {{ formatYuan(seg.cents, false) }}
           </span>
         </button>

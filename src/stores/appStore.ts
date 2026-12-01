@@ -9,11 +9,11 @@ import {
   type StoredCredentials,
 } from '../services/credentials'
 import type {
+  AnnualAlmanacSummary,
   Attachment,
   CategoryOption,
   CreditChannel,
   CuratorProfile,
-  EntryCategory,
   GlobalSearchResponse,
   GlobalStats,
   InstallmentPlanSummary,
@@ -27,10 +27,10 @@ import type {
 } from '../types/api'
 import { DEFAULT_RATES_TO_CNY } from '../utils/currency'
 import { beijingDateParts, normalizeCategory } from '../utils/format'
+import { runViewTransition } from '../utils/viewTransition'
 
-export type AppSpace = 'overview' | 'journal' | 'gallery' | 'ledger' | 'wishlist' | 'settings'
+export type AppSpace = 'overview' | 'journal' | 'ledger' | 'wishlist' | 'settings'
 export type JournalFilter = 'all' | 'daily' | 'private' | 'on_this_day'
-export type GalleryFilter = 'all' | EntryCategory
 export type LedgerTab = 'transactions' | 'installments'
 export type LedgerDisplayMode = 'grouped' | 'table'
 
@@ -69,7 +69,6 @@ export const appStore = reactive({
   activeSpace: 'overview' as AppSpace,
   sidebarCollapsed: false,
   journalFilter: 'all' as JournalFilter,
-  galleryCategory: 'all' as GalleryFilter,
   ledgerTab: 'transactions' as LedgerTab,
   ledgerDisplayMode: 'grouped' as LedgerDisplayMode,
 
@@ -131,6 +130,7 @@ export const appStore = reactive({
     current_year: initialYm.year,
     current_month: initialYm.month,
   } as GlobalStats,
+  almanac: null as AnnualAlmanacSummary | null,
   trustedDevices: [] as TrustedDevice[],
 
   errorBanner: '' as string,
@@ -199,23 +199,6 @@ export const displayedStreamEntries = computed<LifeEntry[]>(() => {
   })
 })
 
-export const galleryEntries = computed<LifeEntry[]>(() => {
-  const cat = appStore.galleryCategory
-  const q = appStore.searchQuery.trim().toLowerCase()
-  return appStore.entries.filter((entry) => {
-    const normCat = normalizeCategory(entry.category)
-    const hasPhotos = entry.attachments.length > 0
-    if (cat === 'all') {
-      if (!hasPhotos && normCat === 'daily') return false
-    } else {
-      if (entry.type !== 'life' || normCat !== cat) return false
-    }
-    if (!q) return true
-    const haystack = `${entry.title}\n${entry.content}\n${entry.location ?? ''}`.toLowerCase()
-    return haystack.includes(q)
-  })
-})
-
 export const remoteOnlySearchEntries = computed<LifeEntry[]>(() => {
   const q = appStore.searchQuery.trim()
   if (!q || !appStore.remoteSearchResult?.entries?.length) return []
@@ -243,12 +226,6 @@ export const dailyEntriesCount = computed(
 
 export const privateEntriesCount = computed(() => appStore.entries.filter((e) => e.is_private).length)
 
-export const totalGalleryCount = computed(
-  () =>
-    appStore.entries.filter((e) => e.attachments.length > 0 || normalizeCategory(e.category) !== 'daily')
-      .length,
-)
-
 export const wantingWishesCount = computed(
   () =>
     appStore.wishes.filter((w) => {
@@ -261,8 +238,10 @@ export const activeInstallmentsCount = computed(
   () => appStore.installmentPlans.filter((p) => p.status === 'active').length,
 )
 
-export function categoryEntriesCount(cat: EntryCategory): number {
-  return appStore.entries.filter((e) => e.type === 'life' && normalizeCategory(e.category) === cat).length
+let workspaceFocusHandler: (() => void) | null = null
+
+export function setWorkspaceFocusHandler(fn: (() => void) | null) {
+  workspaceFocusHandler = fn
 }
 
 export function mediaUrl(raw?: string | null): string {
@@ -271,24 +250,32 @@ export function mediaUrl(raw?: string | null): string {
 
 export function selectSpace(
   space: AppSpace,
-  options?: { journalFilter?: JournalFilter; galleryCategory?: GalleryFilter; ledgerTab?: LedgerTab },
+  options?: { journalFilter?: JournalFilter; ledgerTab?: LedgerTab; skipTransition?: boolean },
 ) {
-  if (space !== appStore.activeSpace) {
-    appStore.searchQuery = ''
-    appStore.remoteSearchResult = null
+  const spaceChanged = space !== appStore.activeSpace
+  const apply = () => {
+    if (spaceChanged) {
+      appStore.searchQuery = ''
+      appStore.remoteSearchResult = null
+    }
+    appStore.activeSpace = space
+    if (options?.journalFilter) {
+      appStore.journalFilter = options.journalFilter
+    }
+    if (options?.ledgerTab) {
+      appStore.ledgerTab = options.ledgerTab
+    }
+    if (space === 'journal') {
+      ensureJournalSelection()
+    }
   }
-  appStore.activeSpace = space
-  if (options?.journalFilter) {
-    appStore.journalFilter = options.journalFilter
-  }
-  if (options?.galleryCategory) {
-    appStore.galleryCategory = options.galleryCategory
-  }
-  if (options?.ledgerTab) {
-    appStore.ledgerTab = options.ledgerTab
-  }
-  if (space === 'journal') {
-    ensureJournalSelection()
+
+  if (spaceChanged && !options?.skipTransition) {
+    void runViewTransition(apply, () => {
+      workspaceFocusHandler?.()
+    })
+  } else {
+    apply()
   }
 }
 
@@ -301,8 +288,7 @@ export function ensureJournalSelection() {
 
 export async function selectEntry(id: number, switchToJournal = false) {
   if (switchToJournal) {
-    appStore.activeSpace = 'journal'
-    appStore.journalFilter = 'all'
+    selectSpace('journal', { journalFilter: 'all' })
   }
   appStore.selectedEntryId = id
   appStore.hydratedRemoteEntry = null
@@ -549,6 +535,7 @@ export async function refreshAll(silent = false) {
       plansRes,
       wishesRes,
       ratesRes,
+      almanacRes,
     ] = await Promise.allSettled([
       api.fetchSiteConfig(),
       api.fetchCuratorProfile(),
@@ -562,6 +549,7 @@ export async function refreshAll(silent = false) {
       api.fetchInstallmentPlans(),
       api.fetchAllWishes(),
       api.fetchExchangeRates(),
+      api.fetchAnnualAlmanac(beijingDateParts().year),
     ])
 
     if (cfgRes.status === 'fulfilled') appStore.siteConfig = cfgRes.value
@@ -597,6 +585,9 @@ export async function refreshAll(silent = false) {
     }
     if (wishesRes.status === 'fulfilled') {
       appStore.wishes = wishesRes.value
+    }
+    if (almanacRes.status === 'fulfilled') {
+      appStore.almanac = almanacRes.value
     }
     if (ratesRes.status === 'fulfilled' && ratesRes.value?.rates) {
       appStore.exchangeRates = { ...DEFAULT_RATES_TO_CNY, ...ratesRes.value.rates, CNY: 1.0 }

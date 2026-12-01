@@ -1,5 +1,6 @@
 import type {
   APIEnvelope,
+  AnnualAlmanacSummary,
   Attachment,
   AuthSessionResponse,
   BatchSignItem,
@@ -264,6 +265,12 @@ export class ApiClient {
 
   fetchGlobalStats(): Promise<GlobalStats> {
     return this.request('/api/v1/stats')
+  }
+
+  fetchAnnualAlmanac(year?: number): Promise<AnnualAlmanacSummary> {
+    return this.request('/api/v1/almanac/summary', {
+      query: year ? { year } : undefined,
+    })
   }
 
   async fetchCategories(scope?: string): Promise<CategoryOption[]> {

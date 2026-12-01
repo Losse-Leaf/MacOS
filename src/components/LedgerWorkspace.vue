@@ -86,6 +86,19 @@ const selectedCategory = ref<string>('all')
 const kindFilter = ref<'all' | 'expense' | 'income' | 'foreign'>('all')
 const selectedDateKey = ref<string>('')
 const sortField = ref<SortField>('occurred_at')
+const paymentPalette = [
+  'var(--accent-warm)',
+  'var(--accent-moss)',
+  'var(--spectrum-transit)',
+  'var(--spectrum-subscription)',
+  'var(--spectrum-travel)',
+  'var(--spectrum-other)',
+]
+
+function paymentColor(idx: number): string {
+  return paymentPalette[idx % paymentPalette.length]
+}
+
 const sortDir = ref<SortDir>('descending')
 const filterInputRef = ref<HTMLInputElement | null>(null)
 const collator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' })
@@ -390,9 +403,10 @@ onBeforeUnmount(() => window.removeEventListener('looseleaf-focus-filter', handl
       </div>
     </header>
 
-    <InstallmentsWorkspace v-if="appStore.ledgerTab === 'installments'" />
+    <Transition name="pane-glide" mode="out-in">
+      <InstallmentsWorkspace v-if="appStore.ledgerTab === 'installments'" key="installments" />
 
-    <div v-else class="flex-1 min-h-0 overflow-y-auto paper-scroll px-8 py-6">
+      <div v-else key="transactions" class="flex-1 min-h-0 overflow-y-auto paper-scroll px-8 py-6">
       <div class="bento-container max-w-[1120px] mx-auto flex flex-col gap-5 pb-10">
         <!-- 月份切换与三联 KPI Bento 大盘 -->
         <section class="flex flex-col gap-4">
@@ -523,28 +537,65 @@ onBeforeUnmount(() => window.removeEventListener('looseleaf-focus-filter', handl
             </article>
           </div>
 
-          <!-- 可折叠可视化双图大盘 -->
-          <div v-if="showCockpit" class="bento-split-grid stagger-grid">
-            <div class="bento-col-7">
-              <CashflowTrendChart
-                :monthly-trend="monthlyTrend"
-                :daily-series="dailySeries"
-                :selected-year="appStore.selectedLedgerYear"
-                :selected-month="appStore.selectedLedgerMonth"
-                initial-mode="daily"
-                :active-date-key="selectedDateKey"
-                @select-month="jumpToMonth"
-                @select-day="(dk) => (selectedDateKey = dk)"
-              />
-            </div>
-            <div class="bento-col-5">
-              <DonutSpectrumChart
-                :items="spectrumBreakdown"
-                :total-expense="appStore.transactionSummary.total_expense"
-                :selected-category="selectedCategory"
-                compact
-                @select="(cat) => (selectedCategory = cat)"
-              />
+          <!-- 平滑折叠可视化双图大盘 + 支付渠道光谱条 -->
+          <div class="collapse-grid" :data-open="showCockpit">
+            <div class="collapse-grid-inner flex flex-col gap-3.5">
+              <div class="bento-split-grid">
+                <div class="bento-col-7">
+                  <CashflowTrendChart
+                    :monthly-trend="monthlyTrend"
+                    :daily-series="dailySeries"
+                    :selected-year="appStore.selectedLedgerYear"
+                    :selected-month="appStore.selectedLedgerMonth"
+                    initial-mode="daily"
+                    :active-date-key="selectedDateKey"
+                    @select-month="jumpToMonth"
+                    @select-day="(dk) => (selectedDateKey = dk)"
+                  />
+                </div>
+                <div class="bento-col-5">
+                  <DonutSpectrumChart
+                    :items="spectrumBreakdown"
+                    :total-expense="appStore.transactionSummary.total_expense"
+                    :selected-category="selectedCategory"
+                    compact
+                    @select="(cat) => (selectedCategory = cat)"
+                  />
+                </div>
+              </div>
+
+              <article
+                v-if="paymentBreakdown.length > 0"
+                class="bento-card px-5 py-3.5 flex flex-col gap-2.5"
+              >
+                <div class="flex items-center justify-between text-[11.5px]">
+                  <span class="font-medium text-[var(--ink-secondary)]">支付渠道分布 ({{ appStore.selectedLedgerMonth }}月)</span>
+                  <span class="font-mono-tabular text-[var(--ink-muted)]">{{ paymentBreakdown.length }} 个渠道</span>
+                </div>
+                <div class="h-2 w-full rounded-full bg-[var(--paper-subtle)] overflow-hidden flex gap-0.5">
+                  <span
+                    v-for="(pm, idx) in paymentBreakdown"
+                    :key="pm.method"
+                    class="h-full transition-[width] duration-300"
+                    :style="{
+                      width: `${Math.max(3, Math.round(pm.ratio * 100))}%`,
+                      backgroundColor: paymentColor(idx),
+                    }"
+                    :title="`${pm.method}: ${formatYuan(pm.cents)} (${pm.percent}%)`"
+                  />
+                </div>
+                <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px]">
+                  <span
+                    v-for="(pm, idx) in paymentBreakdown.slice(0, 6)"
+                    :key="pm.method"
+                    class="inline-flex items-center gap-1.5 text-[var(--ink-secondary)]"
+                  >
+                    <span class="w-2 h-2 rounded-full" :style="{ backgroundColor: paymentColor(idx) }" />
+                    <span>{{ pm.method }}</span>
+                    <span class="font-mono-tabular text-[var(--ink-muted)]">{{ formatYuan(pm.cents, false) }} ({{ pm.percent }}%)</span>
+                  </span>
+                </div>
+              </article>
             </div>
           </div>
         </section>
@@ -684,17 +735,19 @@ onBeforeUnmount(() => window.removeEventListener('looseleaf-focus-filter', handl
           </div>
         </div>
 
-        <div
-          v-if="filteredTransactions.length === 0"
-          class="py-16 flex flex-col items-center justify-center gap-2 text-[var(--ink-muted)]"
-        >
-          <CreditCard class="w-8 h-8 opacity-45" />
-          <div class="font-serif-editorial text-[16px] text-[var(--ink-primary)]">暂无匹配账目</div>
-          <p class="text-[12px]">可在上方快速记账，或切换月份/币种/类目查看历史流水。</p>
-        </div>
+        <Transition name="pane-glide" mode="out-in">
+          <div
+            v-if="filteredTransactions.length === 0"
+            key="empty"
+            class="py-16 flex flex-col items-center justify-center gap-2 text-[var(--ink-muted)]"
+          >
+            <CreditCard class="w-8 h-8 opacity-45" />
+            <div class="font-serif-editorial text-[16px] text-[var(--ink-primary)]">暂无匹配账目</div>
+            <p class="text-[12px]">可在上方快速记账，或切换月份/币种/类目查看历史流水。</p>
+          </div>
 
-        <!-- 视图 1：按日分组编辑流 -->
-        <div v-else-if="appStore.ledgerDisplayMode === 'grouped'" class="flex flex-col gap-5">
+          <!-- 视图 1：按日分组编辑流 -->
+          <div v-else-if="appStore.ledgerDisplayMode === 'grouped'" key="grouped" class="flex flex-col gap-5">
           <section v-for="group in dayGroups" :key="group.id" class="flex flex-col gap-1">
             <div class="flex items-center justify-between px-2 py-1.5 text-[11.5px] text-[var(--ink-muted)]">
               <span class="font-medium">{{ group.title }}</span>
@@ -900,8 +953,10 @@ onBeforeUnmount(() => window.removeEventListener('looseleaf-focus-filter', handl
             </tbody>
           </table>
         </div>
+        </Transition>
       </div>
     </div>
+    </Transition>
   </div>
 </template>
 

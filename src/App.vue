@@ -1,8 +1,7 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted } from 'vue'
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { AlertTriangle, CheckCircle2, PanelLeftOpen, RefreshCw, X } from 'lucide-vue-next'
 import ConfirmDialog from './components/ConfirmDialog.vue'
-import GalleryWorkspace from './components/GalleryWorkspace.vue'
 import GlobalSearchDialog from './components/GlobalSearchDialog.vue'
 import LedgerWorkspace from './components/LedgerWorkspace.vue'
 import LightboxDialog from './components/LightboxDialog.vue'
@@ -24,10 +23,13 @@ import {
   refreshIfStale,
   selectEntry,
   selectSpace,
+  setWorkspaceFocusHandler,
   toggleSidebar,
   triggerPrimaryCreate,
 } from './stores/appStore'
 import { checkForAppUpdate, initUpdater } from './services/updater'
+
+const mainStageRef = ref<HTMLElement | null>(null)
 
 function isTypingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false
@@ -88,15 +90,10 @@ function handleGlobalKeydown(e: KeyboardEvent) {
   }
   if (meta && key === '3') {
     e.preventDefault()
-    selectSpace('gallery')
-    return
-  }
-  if (meta && key === '4') {
-    e.preventDefault()
     selectSpace('ledger')
     return
   }
-  if (meta && key === '5') {
+  if (meta && key === '4') {
     e.preventDefault()
     selectSpace('wishlist')
     return
@@ -130,6 +127,9 @@ function handleWindowFocus() {
 }
 
 onMounted(() => {
+  setWorkspaceFocusHandler(() => {
+    mainStageRef.value?.focus({ preventScroll: true })
+  })
   void bootstrapApp()
   void initUpdater().then(() => checkForAppUpdate(false))
   window.addEventListener('keydown', handleGlobalKeydown)
@@ -138,6 +138,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  setWorkspaceFocusHandler(null)
   window.removeEventListener('keydown', handleGlobalKeydown)
   window.removeEventListener('focus', handleWindowFocus)
   document.removeEventListener('visibilitychange', handleVisibilityRefresh)
@@ -160,7 +161,9 @@ onBeforeUnmount(() => {
 
     <!-- 浮动纸张主舞台 -->
     <main
-      class="relative flex-1 min-w-0 h-full rounded-2xl bg-[var(--paper)] border border-[var(--border-subtle)] overflow-hidden flex flex-col"
+      ref="mainStageRef"
+      tabindex="-1"
+      class="workspace-stage relative flex-1 min-w-0 h-full rounded-2xl bg-[var(--paper)] border border-[var(--border-subtle)] overflow-hidden flex flex-col focus:outline-none"
       style="box-shadow: var(--shadow-stage);"
     >
       <!-- 侧栏折叠时的呼出按钮（避开交通灯区域） -->
@@ -205,14 +208,11 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <Transition name="stage-fade" mode="out-in">
-        <OverviewDashboard v-if="appStore.activeSpace === 'overview'" key="overview" />
-        <StreamWorkspace v-else-if="appStore.activeSpace === 'journal'" key="journal" />
-        <GalleryWorkspace v-else-if="appStore.activeSpace === 'gallery'" key="gallery" />
-        <LedgerWorkspace v-else-if="appStore.activeSpace === 'ledger'" key="ledger" />
-        <WishlistWorkspace v-else-if="appStore.activeSpace === 'wishlist'" key="wishlist" />
-        <SettingsView v-else key="settings" />
-      </Transition>
+      <OverviewDashboard v-if="appStore.activeSpace === 'overview'" key="overview" />
+      <StreamWorkspace v-else-if="appStore.activeSpace === 'journal'" key="journal" />
+      <LedgerWorkspace v-else-if="appStore.activeSpace === 'ledger'" key="ledger" />
+      <WishlistWorkspace v-else-if="appStore.activeSpace === 'wishlist'" key="wishlist" />
+      <SettingsView v-else key="settings" />
     </main>
 
     <!-- 全局弹窗（均接入原生 top-layer 入离场动效） -->
@@ -225,14 +225,16 @@ onBeforeUnmount(() => {
     <ConfirmDialog />
 
     <!-- Toast 浮层 -->
-    <div
-      v-if="appStore.toast"
-      role="status"
-      class="fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-xl bg-[var(--paper-elevated)] border border-[var(--border-divider)] shadow-lg flex items-center gap-2 text-[12.5px]"
-    >
-      <AlertTriangle v-if="appStore.toast.isError" class="w-4 h-4 text-[var(--accent-warm)] shrink-0" />
-      <CheckCircle2 v-else class="w-4 h-4 text-[var(--accent-moss)] shrink-0" />
-      <span>{{ appStore.toast.message }}</span>
-    </div>
+    <Transition name="toast-pop">
+      <div
+        v-if="appStore.toast"
+        role="status"
+        class="fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-xl bg-[var(--paper-elevated)] border border-[var(--border-divider)] shadow-lg flex items-center gap-2 text-[12.5px]"
+      >
+        <AlertTriangle v-if="appStore.toast.isError" class="w-4 h-4 text-[var(--accent-warm)] shrink-0" />
+        <CheckCircle2 v-else class="w-4 h-4 text-[var(--accent-moss)] shrink-0" />
+        <span>{{ appStore.toast.message }}</span>
+      </div>
+    </Transition>
   </div>
 </template>

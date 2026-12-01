@@ -1,14 +1,19 @@
 import { describe, expect, it } from 'vitest'
-import type { LifeEntry, Transaction } from '../../types/api'
+import type { InstallmentPlanSummary, LifeEntry, Transaction, Wish } from '../../types/api'
 import {
   buildActivityHeatmap,
   buildDailySeries,
+  buildEditorialStats,
   buildForeignBreakdown,
+  buildInstallmentInsights,
   buildMonthlyTrend,
   buildPaymentBreakdown,
+  buildWishlistInsights,
   computeMoMDelta,
   computeSavingsRate,
+  computeTargetDaysDelta,
   effectiveExpenseCents,
+  estimateReadingStats,
 } from '../dashboardMetrics'
 
 const sampleTxs: Transaction[] = [
@@ -129,5 +134,120 @@ describe('dashboardMetrics', () => {
     expect(hm.weeksGrid).toHaveLength(26)
     expect(hm.currentStreak).toBe(2)
     expect(hm.totalActiveDays).toBeGreaterThanOrEqual(4)
+  })
+
+  it('computes wishlist insights, target countdowns, installment progress, and editorial stats', () => {
+    const now = new Date('2026-11-20T12:00:00+08:00')
+    expect(computeTargetDaysDelta('2026-11-25T00:00:00+08:00', now)).toEqual({
+      days: 5,
+      label: '距目标 5 天',
+      isOverdue: false,
+    })
+    expect(computeTargetDaysDelta('2026-11-20T00:00:00+08:00', now)).toEqual({
+      days: 0,
+      label: '就在今日',
+      isOverdue: false,
+    })
+    expect(computeTargetDaysDelta('2026-11-17T00:00:00+08:00', now)).toEqual({
+      days: -3,
+      label: '已逾 3 天',
+      isOverdue: true,
+    })
+
+    const wishes: Wish[] = [
+      {
+        id: 1,
+        title: '富士 X100VI',
+        kind: 'item',
+        budget: 1200000,
+        actual_cost: 0,
+        status: 'wanting',
+        target_date: '2026-11-30T00:00:00+08:00',
+        attachments: [],
+      },
+      {
+        id: 2,
+        title: '川西秋色之旅',
+        kind: 'travel',
+        budget: 500000,
+        actual_cost: 420000,
+        status: 'fulfilled',
+        attachments: [],
+      },
+      {
+        id: 3,
+        title: '冲动消费',
+        kind: 'item',
+        budget: 100000,
+        actual_cost: 0,
+        status: 'relinquished',
+        attachments: [],
+      },
+    ]
+
+    const wi = buildWishlistInsights(wishes, now)
+    expect(wi.total).toBe(3)
+    expect(wi.wantingCount).toBe(1)
+    expect(wi.fulfilledCount).toBe(1)
+    expect(wi.relinquishedCount).toBe(1)
+    expect(wi.fulfillmentRate).toBe(50)
+    expect(wi.pendingBudgetCents).toBe(1200000)
+    expect(wi.savingsDeltaCents).toBe(80000)
+    expect(wi.nearestTarget?.wish.id).toBe(1)
+    expect(wi.nearestTarget?.delta.days).toBe(10)
+
+    const plans: InstallmentPlanSummary[] = [
+      {
+        id: 10,
+        channel_id: 1,
+        channel_code: 'huabei',
+        title: 'MacBook Pro',
+        kind: 'expense',
+        principal: 1000000,
+        periods: 10,
+        fee_mode: 'none',
+        fee_value: 0,
+        total_fee: 10000,
+        first_due_date: '2026-09-10',
+        repay_day: 10,
+        status: 'active',
+        remaining_principal: 700000,
+        remaining_fee: 7000,
+        remaining_total: 707000,
+        paid_principal: 300000,
+        paid_fee: 3000,
+        paid_total: 303000,
+        paid_periods: 3,
+        next_due_date: '2026-12-10',
+        next_principal: 100000,
+        next_fee: 1000,
+        next_total: 101000,
+        is_overdue: false,
+        overdue_days: 0,
+      },
+    ]
+    const ii = buildInstallmentInsights(plans)
+    expect(ii.activeCount).toBe(1)
+    expect(ii.overallProgressPct).toBe(30)
+    expect(ii.nextDuePlan?.id).toBe(10)
+
+    const entries: LifeEntry[] = [
+      {
+        id: 1,
+        type: 'life',
+        category: 'Photography',
+        title: '冬日晴朗',
+        content: '阳光穿过百叶窗落在书桌上。',
+        occurred_at: '2026-11-15T10:00:00+08:00',
+        is_private: false,
+        attachments: [],
+      },
+    ]
+    expect(estimateReadingStats(entries[0])).toEqual({ charCount: 17, readingMinutes: 1 })
+    const ed = buildEditorialStats(entries, 2026)
+    expect(ed.yearEntriesCount).toBe(1)
+    expect(ed.spaceSyncedCount).toBe(1)
+    expect(ed.totalWords).toBe(17)
+    expect(ed.activeRecordingDays).toBe(1)
   })
 })

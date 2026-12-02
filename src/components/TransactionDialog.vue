@@ -21,6 +21,7 @@ import {
   parseYuanToCents,
   toDatetimeLocalValue,
 } from '../utils/format'
+import CurrencyPicker from './ui/CurrencyPicker.vue'
 
 const dialogRef = ref<HTMLDialogElement | null>(null)
 const txType = ref<'expense' | 'income'>('expense')
@@ -376,17 +377,15 @@ async function submit() {
           <div class="flex flex-col gap-1 text-[12px] text-[var(--ink-secondary)]">
             <div class="flex items-center justify-between gap-2">
               <span>{{ isForeign ? `原币金额 (${currencyCode})` : '金额（元）' }}</span>
-              <select
+              <CurrencyPicker
                 v-if="!isInstallmentRepay"
                 v-model="currencyCode"
-                aria-label="选择币种"
-                class="px-1.5 py-0.5 rounded bg-[var(--paper-subtle)] border border-[var(--border-subtle)] font-mono-tabular text-[11px] text-[var(--ink-primary)] cursor-pointer"
-                @change="onCurrencyChange"
-              >
-                <option v-for="c in ALL_CURRENCIES" :key="c.code" :value="c.code">
-                  {{ c.code }} · {{ c.name }}
-                </option>
-              </select>
+                :currencies="ALL_CURRENCIES"
+                :rates="appStore.exchangeRates"
+                compact
+                align-end
+                @update:model-value="onCurrencyChange"
+              />
             </div>
             <input
               v-model="amountText"

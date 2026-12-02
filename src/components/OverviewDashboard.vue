@@ -17,7 +17,6 @@ import {
   TrendingUp,
 } from 'lucide-vue-next'
 import { useAnimatedNumber } from '../composables/useAnimatedNumber'
-import { api } from '../services/api'
 import { openExternalUrl } from '../services/credentials'
 import {
   activeInstallmentsCount,
@@ -25,17 +24,14 @@ import {
   mediaUrl,
   openLedgerMonth,
   refreshAll,
-  refreshMonthlySummary,
   selectEntry,
   selectSpace,
-  showToast,
   wantingWishesCount,
 } from '../stores/appStore'
 import {
   formatCurrencyAmount,
   formatRate,
   isForeignCurrency,
-  parseQuickMultiCurrencyInput,
 } from '../utils/currency'
 import {
   buildDailySeries,
@@ -53,16 +49,16 @@ import {
   compactListDate,
   deriveDisplayTitle,
   deriveExcerpt,
-  formatBeijingISO,
   formatYuan,
-  inferQuickLedgerCategory,
   parseOccurredDate,
   VESPER_SPACE_URL,
 } from '../utils/format'
+import { presentTransaction } from '../utils/transactionDisplay'
 import ActivityHeatmapCard from './dashboard/ActivityHeatmapCard.vue'
 import CashflowTrendChart from './dashboard/CashflowTrendChart.vue'
 import DonutSpectrumChart from './dashboard/DonutSpectrumChart.vue'
 import ExchangeRateStrip from './dashboard/ExchangeRateStrip.vue'
+import QuickLedgerBar from './ledger/QuickLedgerBar.vue'
 
 const nowParts = computed(() => beijingDateParts())
 
@@ -218,58 +214,12 @@ const wishProgressPercent = computed(() => {
   return total > 0 ? Math.round((fulfilledWishesCount.value / total) * 100) : 0
 })
 
-const recentTransactions = computed(() => appStore.transactions.slice(0, 5))
-
-// ── 快捷多币种记账台 ──
-const quickInput = ref('')
-const quickCurrency = ref('CNY')
-const isSubmittingQuick = ref(false)
-
-const parsedQuick = computed(() =>
-  parseQuickMultiCurrencyInput(quickInput.value, appStore.exchangeRates, quickCurrency.value),
+const recentTransactions = computed(() =>
+  appStore.transactions.slice(0, 5).map((tx) => ({
+    tx,
+    view: presentTransaction(tx),
+  })),
 )
-const inferredQuickCategory = computed(() => {
-  const { title, type } = parsedQuick.value
-  const known = type === 'income' ? appStore.incomeCategories : appStore.expenseCategories
-  return inferQuickLedgerCategory(title, type, known, appStore.categoryItems)
-})
-
-async function submitQuickFromDashboard() {
-  if (isSubmittingQuick.value) return
-  const parsed = parsedQuick.value
-  if (!parsed.amountCents || parsed.amountCents <= 0) {
-    showToast('请输入金额与摘要（如：42.5 咖啡 或 $19.99 Claude）', true)
-    return
-  }
-  isSubmittingQuick.value = true
-  try {
-    const resolvedCategory = inferredQuickCategory.value
-    const created = await api.createTransaction({
-      amount: parsed.amountCents,
-      currency: parsed.currency,
-      original_amount: parsed.originalAmount ?? parsed.amountCents,
-      exchange_rate: parsed.exchangeRate,
-      type: parsed.type,
-      category: resolvedCategory,
-      title: parsed.title || resolvedCategory,
-      payment_method: appStore.paymentMethods[0] || '微信支付',
-      occurred_at: formatBeijingISO(),
-      client_request_id: crypto.randomUUID(),
-    })
-    appStore.transactions = [created, ...appStore.transactions]
-    quickInput.value = ''
-    const displayToast = isForeignCurrency(parsed.currency)
-      ? `${formatCurrencyAmount(parsed.originalAmount ?? 0, parsed.currency)} (≈ ${formatYuan(parsed.amountCents)})`
-      : formatYuan(parsed.amountCents)
-    showToast(`已记入账本：${displayToast}`)
-    await refreshMonthlySummary(nowParts.value.year, nowParts.value.month)
-    void refreshAll(true)
-  } catch (err) {
-    showToast(err instanceof Error ? err.message : '快速记账失败', true)
-  } finally {
-    isSubmittingQuick.value = false
-  }
-}
 
 function handleTrendMonthSelect(year: number, month: number) {
   void openLedgerMonth(year, month)
@@ -656,83 +606,42 @@ function handleDonutSelect() {
               </button>
             </header>
 
-            <form
-              class="p-2 pl-3 rounded-xl bg-[var(--paper-subtle)]/85 border border-[var(--border-subtle)] flex flex-wrap items-center gap-2"
-              @submit.prevent="submitQuickFromDashboard"
-            >
-              <select
-                v-model="quickCurrency"
-                aria-label="默认输入币种"
-                class="px-2 py-1 rounded-lg bg-[var(--paper-elevated)] border border-[var(--border-subtle)] font-mono-tabular text-[11.5px] text-[var(--ink-primary)] cursor-pointer"
-              >
-                <option value="CNY">¥ CNY</option>
-                <option value="USD">$ USD</option>
-                <option value="HKD">HK$ HKD</option>
-                <option value="JPY">JP¥ JPY</option>
-                <option value="EUR">€ EUR</option>
-                <option value="GBP">£ GBP</option>
-              </select>
-              <input
-                v-model="quickInput"
-                type="text"
-                placeholder="输入金额与摘要，回车记账…"
-                aria-label="极速多币种记账输入框"
-                class="flex-1 min-w-[160px] bg-transparent text-[12.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
-              />
-              <span
-                v-if="parsedQuick.amountCents"
-                class="px-2 py-0.5 rounded-md bg-[var(--paper-elevated)] font-mono-tabular text-[11px] text-[var(--ink-secondary)]"
-              >
-                {{ inferredQuickCategory }} ·
-                <template v-if="isForeignCurrency(parsedQuick.currency)">
-                  {{ formatCurrencyAmount(parsedQuick.originalAmount ?? 0, parsedQuick.currency) }} ≈ {{ formatYuan(parsedQuick.amountCents) }}
-                </template>
-                <template v-else>
-                  {{ formatYuan(parsedQuick.amountCents) }}
-                </template>
-              </span>
-              <button
-                type="submit"
-                :disabled="!parsedQuick.amountCents || isSubmittingQuick"
-                class="px-3 py-1 rounded-lg bg-[var(--ink-primary)] text-[var(--paper)] text-[11.5px] font-medium disabled:opacity-35 cursor-pointer"
-              >
-                {{ isSubmittingQuick ? '记入中…' : '记入' }}
-              </button>
-            </form>
+            <QuickLedgerBar />
 
             <!-- 最近 5 笔账目 -->
             <div v-if="recentTransactions.length > 0" class="flex flex-col divide-y divide-[var(--border-subtle)]">
               <button
-                v-for="tx in recentTransactions"
-                :key="tx.id"
+                v-for="item in recentTransactions"
+                :key="item.tx.id"
                 type="button"
                 class="py-2 flex items-center justify-between gap-3 text-left hover:bg-[var(--paper-subtle)]/40 rounded-lg px-2 -mx-2 transition-colors cursor-pointer"
-                @click="appStore.transactionModal = { open: true, editing: tx }"
+                @click="appStore.transactionModal = { open: true, editing: item.tx }"
               >
                 <div class="flex items-center gap-2.5 min-w-0">
-                  <span class="w-2 h-2 rounded-full shrink-0" :style="{ backgroundColor: categoryColorVar(tx.category) }" />
+                  <span class="w-2 h-2 rounded-full shrink-0" :style="{ backgroundColor: categoryColorVar(item.tx.category) }" />
                   <span class="text-[12.5px] font-medium text-[var(--ink-primary)] truncate">
-                    {{ tx.title || tx.category }}
+                    {{ item.view.displayTitle }}
                   </span>
                   <span class="text-[11px] text-[var(--ink-muted)] shrink-0">
-                    {{ compactListDate(tx.occurred_at) }} · {{ tx.category }}
+                    {{ compactListDate(item.tx.occurred_at) }}
+                    <template v-if="item.view.showCategoryChip"> · {{ item.tx.category }}</template>
                   </span>
                 </div>
                 <div class="flex flex-col items-end shrink-0">
                   <span
                     class="font-mono-tabular text-[12.5px] font-semibold flex items-center gap-0.5"
-                    :class="tx.type === 'income' ? 'text-[var(--accent-moss)]' : 'text-[var(--ink-primary)]'"
+                    :class="item.tx.type === 'income' ? 'text-[var(--accent-moss)]' : 'text-[var(--ink-primary)]'"
                   >
-                    <ArrowUpRight v-if="tx.type === 'income'" class="w-3 h-3" />
+                    <ArrowUpRight v-if="item.tx.type === 'income'" class="w-3 h-3" />
                     <ArrowDownRight v-else class="w-3 h-3 text-[var(--ink-muted)]" />
-                    <span>{{ tx.type === 'income' ? '+' : '-' }}{{ formatYuan(tx.amount) }}</span>
+                    <span>{{ item.tx.type === 'income' ? '+' : '-' }}{{ formatYuan(item.tx.amount) }}</span>
                   </span>
                   <span
-                    v-if="isForeignCurrency(tx.currency) && (tx.original_amount ?? 0) > 0"
+                    v-if="isForeignCurrency(item.tx.currency) && (item.tx.original_amount ?? 0) > 0"
                     class="font-mono-tabular text-[10px] text-[var(--ink-muted)]"
-                    :title="`汇率 1 ${tx.currency} = ${formatRate(tx.exchange_rate ?? 1)} CNY`"
+                    :title="`汇率 1 ${item.tx.currency} = ${formatRate(item.tx.exchange_rate ?? 1)} CNY`"
                   >
-                    {{ formatCurrencyAmount(tx.original_amount ?? 0, tx.currency) }}
+                    {{ formatCurrencyAmount(item.tx.original_amount ?? 0, item.tx.currency) }}
                   </span>
                 </div>
               </button>

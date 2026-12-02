@@ -58,12 +58,20 @@ const monthlyBars = computed(() => {
   if (!list.length) return []
   const slotW = PLOT_W / list.length
   const barW = Math.min(18, Math.max(10, slotW * 0.24))
+  let minBal = 0
+  let maxBal = Math.max(100, monthMaxVal.value * 0.15)
+  for (const pt of list) {
+    if (pt.balance < minBal) minBal = pt.balance
+    if (pt.balance > maxBal) maxBal = pt.balance
+  }
+  const balSpan = Math.max(100, maxBal - minBal)
+
   return list.map((pt, idx) => {
     const cx = PAD_L + slotW * idx + slotW / 2
     const incH = pt.income > 0 ? Math.max(4, (pt.income / monthMaxVal.value) * PLOT_H) : 0
     const expH = pt.expense > 0 ? Math.max(4, (pt.expense / monthMaxVal.value) * PLOT_H) : 0
-    const balRatio = Math.max(0, Math.min(1, (pt.balance + monthMaxVal.value * 0.25) / (monthMaxVal.value * 1.25)))
-    const balY = PAD_T + PLOT_H * (1 - balRatio)
+    const balRatio = (pt.balance - minBal) / balSpan
+    const balY = PAD_T + PLOT_H * (0.88 - balRatio * 0.76)
     return {
       ...pt,
       idx,

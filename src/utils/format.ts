@@ -742,6 +742,9 @@ export function attachDialogLightDismiss(
   }
   let pressedOutside = false
   const isOutside = (e: PointerEvent) => {
+    if (e.target instanceof Element && e.target.closest('[popover]')) {
+      return false
+    }
     const r = dialog.getBoundingClientRect()
     return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom
   }

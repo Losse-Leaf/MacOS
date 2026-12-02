@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
   BarChart3,
+  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -15,7 +16,6 @@ import {
   Plus,
   RefreshCw,
   Search,
-  Sparkles,
   Table as TableIcon,
   Trash2,
   TrendingDown,
@@ -32,13 +32,7 @@ import {
   showToast,
 } from '../stores/appStore'
 import type { Transaction } from '../types/api'
-import {
-  COMMON_CURRENCIES,
-  formatCurrencyAmount,
-  formatRate,
-  isForeignCurrency,
-  parseQuickMultiCurrencyInput,
-} from '../utils/currency'
+import { formatCurrencyAmount, formatRate, isForeignCurrency } from '../utils/currency'
 import {
   buildDailySeries,
   buildForeignBreakdown,
@@ -48,18 +42,20 @@ import {
   computeSavingsRate,
 } from '../utils/dashboardMetrics'
 import {
-  beijingDateParts,
   categoryColorVar,
   compactListDate,
-  formatBeijingISO,
   formatYuan,
   groupTransactionsByDay,
-  inferQuickLedgerCategory,
   parseOccurredDate,
 } from '../utils/format'
+import { positionPopoverToTrigger } from '../utils/popoverPosition'
+import { presentTransaction, type TransactionPresentation } from '../utils/transactionDisplay'
 import CashflowTrendChart from './dashboard/CashflowTrendChart.vue'
 import DonutSpectrumChart from './dashboard/DonutSpectrumChart.vue'
 import InstallmentsWorkspace from './InstallmentsWorkspace.vue'
+import QuickLedgerBar from './ledger/QuickLedgerBar.vue'
+import CategoryFilterPopover from './ui/CategoryFilterPopover.vue'
+import TransactionCategoryIcon from './ui/TransactionCategoryIcon.vue'
 
 type SortField = 'occurred_at' | 'category' | 'title' | 'amount'
 type SortDir = 'ascending' | 'descending'
@@ -78,14 +74,14 @@ function toggleCockpit() {
   }
 }
 
-const quickInput = ref('')
-const quickCurrency = ref('CNY')
-const isSubmittingQuick = ref(false)
 const scopeFilter = ref<'month' | 'all'>('month')
 const selectedCategory = ref<string>('all')
 const kindFilter = ref<'all' | 'expense' | 'income' | 'foreign'>('all')
 const selectedDateKey = ref<string>('')
 const sortField = ref<SortField>('occurred_at')
+const quickCatTarget = ref<Transaction | null>(null)
+const quickCatPopoverRef = ref<HTMLElement | null>(null)
+const isUpdatingQuickCat = ref(false)
 const paymentPalette = [
   'var(--accent-warm)',
   'var(--accent-moss)',
@@ -143,13 +139,32 @@ const spectrumBreakdown = computed(() => {
     }))
 })
 
-const allCategoriesFilter = computed(() => {
+const categoryOptions = computed(() => {
   const set = new Set<string>([
     ...appStore.expenseCategories,
     ...appStore.incomeCategories,
     ...appStore.transactions.map((t) => t.category).filter(Boolean),
   ])
-  return ['all', ...Array.from(set)]
+  return Array.from(set)
+})
+
+const categoryCountsMap = computed<Record<string, number>>(() => {
+  const y = String(appStore.selectedLedgerYear)
+  const m = String(appStore.selectedLedgerMonth).padStart(2, '0')
+  const counts: Record<string, number> = {}
+  for (const tx of appStore.transactions) {
+    if (scopeFilter.value === 'month') {
+      const p = parseOccurredDate(tx.occurred_at)
+      if (!p.valid || p.year !== y || p.month !== m) continue
+    }
+    if (kindFilter.value === 'expense' && tx.type !== 'expense') continue
+    if (kindFilter.value === 'income' && tx.type !== 'income') continue
+    if (kindFilter.value === 'foreign' && !isForeignCurrency(tx.currency)) continue
+    if (tx.category) {
+      counts[tx.category] = (counts[tx.category] ?? 0) + 1
+    }
+  }
+  return counts
 })
 
 const filteredTransactions = computed(() => {
@@ -180,6 +195,66 @@ const filteredTransactions = computed(() => {
 })
 
 const dayGroups = computed(() => groupTransactionsByDay(filteredTransactions.value))
+
+const presentationById = computed(() => {
+  const map = new Map<number, TransactionPresentation>()
+  for (const tx of filteredTransactions.value) {
+    map.set(tx.id, presentTransaction(tx))
+  }
+  return map
+})
+
+function txView(tx: Transaction): TransactionPresentation {
+  return presentationById.value.get(tx.id) ?? presentTransaction(tx)
+}
+
+const quickCatChoices = computed(() => {
+  const t = quickCatTarget.value
+  if (!t) return appStore.expenseCategories
+  return t.type === 'income' ? appStore.incomeCategories : appStore.expenseCategories
+})
+
+async function openQuickCatPicker(tx: Transaction, event: MouseEvent) {
+  const trigger = event.currentTarget as HTMLElement | null
+  quickCatTarget.value = tx
+  await nextTick()
+  const pop = quickCatPopoverRef.value as (HTMLElement & { showPopover?: () => void }) | null
+  if (!pop || !trigger) return
+  pop.showPopover?.()
+  positionPopoverToTrigger(trigger, pop)
+}
+
+async function applyQuickCategory(nextCat: string) {
+  const target = quickCatTarget.value
+  const pop = quickCatPopoverRef.value as (HTMLElement & { hidePopover?: () => void }) | null
+  pop?.hidePopover?.()
+  if (!target || target.category === nextCat || isUpdatingQuickCat.value) return
+
+  isUpdatingQuickCat.value = true
+  try {
+    const updated = await api.updateTransaction(target.id, {
+      amount: target.amount,
+      currency: target.currency,
+      original_amount: target.original_amount,
+      exchange_rate: target.exchange_rate,
+      type: target.type,
+      category: nextCat,
+      title: target.title,
+      note: target.note,
+      payment_method: target.payment_method,
+      occurred_at: target.occurred_at,
+    })
+    const idx = appStore.transactions.findIndex((x) => x.id === updated.id)
+    if (idx >= 0) appStore.transactions[idx] = updated
+    showToast(`已归类为「${nextCat}」`)
+    await refreshMonthlySummary(appStore.selectedLedgerYear, appStore.selectedLedgerMonth)
+    void refreshAll(true)
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : '修改分类失败', true)
+  } finally {
+    isUpdatingQuickCat.value = false
+  }
+}
 
 const sortedTransactions = computed(() => {
   const factor = sortDir.value === 'ascending' ? 1 : -1
@@ -226,53 +301,6 @@ async function jumpToMonth(year: number, month: number) {
   selectedDateKey.value = ''
   scopeFilter.value = 'month'
   await refreshMonthlySummary(year, month)
-}
-
-const parsedQuick = computed(() =>
-  parseQuickMultiCurrencyInput(quickInput.value, appStore.exchangeRates, quickCurrency.value),
-)
-const inferredQuickCategory = computed(() => {
-  const { title, type } = parsedQuick.value
-  const known = type === 'income' ? appStore.incomeCategories : appStore.expenseCategories
-  return inferQuickLedgerCategory(title, type, known, appStore.categoryItems)
-})
-
-async function submitQuick() {
-  if (isSubmittingQuick.value) return
-  const parsed = parsedQuick.value
-  if (!parsed.amountCents || parsed.amountCents <= 0) {
-    showToast('请先输入有效金额（例如：42.5 咖啡 或 $19.99 Claude）', true)
-    return
-  }
-  isSubmittingQuick.value = true
-  try {
-    const resolvedCategory = inferredQuickCategory.value
-    const created = await api.createTransaction({
-      amount: parsed.amountCents,
-      currency: parsed.currency,
-      original_amount: parsed.originalAmount ?? parsed.amountCents,
-      exchange_rate: parsed.exchangeRate,
-      type: parsed.type,
-      category: resolvedCategory,
-      title: parsed.title || resolvedCategory,
-      payment_method: appStore.paymentMethods[0] || '微信支付',
-      occurred_at: formatBeijingISO(),
-      client_request_id: crypto.randomUUID(),
-    })
-    appStore.transactions = [created, ...appStore.transactions]
-    quickInput.value = ''
-    const displayToast = isForeignCurrency(parsed.currency)
-      ? `${formatCurrencyAmount(parsed.originalAmount ?? 0, parsed.currency)} (≈ ${formatYuan(parsed.amountCents)})`
-      : formatYuan(parsed.amountCents)
-    showToast(`已记入账本：${displayToast}`)
-    const now = beijingDateParts()
-    await refreshMonthlySummary(now.year, now.month)
-    void refreshAll(true)
-  } catch (err) {
-    showToast(err instanceof Error ? err.message : '记账失败', true)
-  } finally {
-    isSubmittingQuick.value = false
-  }
 }
 
 function askDeleteTx(tx: Transaction) {
@@ -600,136 +628,105 @@ onBeforeUnmount(() => window.removeEventListener('looseleaf-focus-filter', handl
           </div>
         </section>
 
-        <!-- 浮动多币种快捷记账条 -->
-        <form
-          class="p-2 pl-3 rounded-2xl bg-[var(--paper-subtle)]/80 border border-[var(--border-subtle)] flex flex-wrap items-center gap-2.5"
-          @submit.prevent="submitQuick"
+        <!-- 统一多币种快捷记账台 -->
+        <QuickLedgerBar
+          show-full-form
+          @open-full-form="appStore.transactionModal = { open: true, editing: null }"
+        />
+
+        <!-- 单行统一筛选与视图工具栏 -->
+        <div
+          role="toolbar"
+          aria-label="账目筛选与展示视图"
+          class="flex flex-wrap items-center justify-between gap-2.5"
         >
-          <Sparkles class="w-4 h-4 text-[var(--accent-warm)] shrink-0" />
-          <select
-            v-model="quickCurrency"
-            aria-label="记账币种"
-            class="px-2 py-1 rounded-lg bg-[var(--paper-elevated)] border border-[var(--border-subtle)] font-mono-tabular text-[12px] text-[var(--ink-primary)] cursor-pointer"
-          >
-            <option v-for="c in COMMON_CURRENCIES" :key="c.code" :value="c.code">
-              {{ c.symbol }} {{ c.code }}
-            </option>
-          </select>
-          <input
-            v-model="quickInput"
-            type="text"
-            placeholder="快速记账：「42.5 咖啡」「$19.99 Claude」「1500日元 拉面」回车直记…"
-            aria-label="快速记账输入"
-            class="flex-1 min-w-[220px] bg-transparent text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]"
-          />
-          <span
-            v-if="parsedQuick.amountCents"
-            class="text-[11.5px] font-mono-tabular px-2.5 py-0.5 rounded-lg bg-[var(--paper-elevated)] text-[var(--ink-secondary)]"
-          >
-            {{ parsedQuick.type === 'income' ? '收入' : '支出' }} · {{ inferredQuickCategory }} ·
-            <template v-if="isForeignCurrency(parsedQuick.currency)">
-              {{ formatCurrencyAmount(parsedQuick.originalAmount ?? 0, parsedQuick.currency) }} ≈ {{ formatYuan(parsedQuick.amountCents) }}
-            </template>
-            <template v-else>
-              {{ formatYuan(parsedQuick.amountCents) }}
-            </template>
-          </span>
-          <button
-            type="submit"
-            :disabled="!parsedQuick.amountCents || isSubmittingQuick"
-            class="px-3.5 py-1.5 rounded-xl bg-[var(--ink-primary)] text-[var(--paper)] text-[12px] font-medium disabled:opacity-35 cursor-pointer"
-          >
-            {{ isSubmittingQuick ? '记入中…' : '记入' }}
-          </button>
-          <button
-            type="button"
-            class="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[var(--paper-elevated)] border border-[var(--border-subtle)] text-[12px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
-            @click="appStore.transactionModal = { open: true, editing: null }"
-          >
-            <Plus class="w-3.5 h-3.5" />
-            <span>完整表单</span>
-          </button>
-        </form>
-
-        <!-- 筛选与视图切换（分组流水 vs 排序表格） -->
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <div class="flex items-center gap-1.5 overflow-x-auto pb-1">
-            <button
-              type="button"
-              class="chip-btn shrink-0"
-              :class="scopeFilter === 'month' ? 'chip-active' : 'chip-idle'"
-              @click="scopeFilter = 'month'"
+          <div class="flex flex-wrap items-center gap-2">
+            <!-- 范围切换分段胶囊 -->
+            <div
+              role="group"
+              aria-label="统计范围"
+              class="inline-flex items-center p-0.5 rounded-xl bg-[var(--paper-subtle)] border border-[var(--border-subtle)] h-8"
             >
-              {{ appStore.selectedLedgerMonth }}月
-            </button>
-            <button
-              type="button"
-              class="chip-btn shrink-0"
-              :class="scopeFilter === 'all' ? 'chip-active' : 'chip-idle'"
-              @click="scopeFilter = 'all'; selectedDateKey = ''"
-            >
-              全部历史
-            </button>
+              <button
+                type="button"
+                class="seg-btn"
+                :aria-pressed="scopeFilter === 'month'"
+                @click="scopeFilter = 'month'"
+              >
+                {{ appStore.selectedLedgerMonth }}月
+              </button>
+              <button
+                type="button"
+                class="seg-btn"
+                :aria-pressed="scopeFilter === 'all'"
+                @click="scopeFilter = 'all'; selectedDateKey = ''"
+              >
+                全部历史
+              </button>
+            </div>
 
-            <span class="w-px h-3.5 bg-[var(--border-subtle)] mx-1 shrink-0" />
-
-            <button
-              v-for="kf in ([
-                { id: 'all', label: '全收支' },
-                { id: 'expense', label: '支出' },
-                { id: 'income', label: '收入' },
-                { id: 'foreign', label: '外币' },
-              ] as const)"
-              :key="kf.id"
-              type="button"
-              class="chip-btn shrink-0"
-              :class="kindFilter === kf.id ? 'chip-active' : 'chip-idle'"
-              @click="kindFilter = kf.id"
+            <!-- 收支类型分段胶囊 -->
+            <div
+              role="group"
+              aria-label="收支类型"
+              class="inline-flex items-center p-0.5 rounded-xl bg-[var(--paper-subtle)] border border-[var(--border-subtle)] h-8"
             >
-              {{ kf.label }}
-            </button>
+              <button
+                v-for="kf in ([
+                  { id: 'all', label: '全收支' },
+                  { id: 'expense', label: '支出' },
+                  { id: 'income', label: '收入' },
+                  { id: 'foreign', label: '外币' },
+                ] as const)"
+                :key="kf.id"
+                type="button"
+                class="seg-btn"
+                :aria-pressed="kindFilter === kf.id"
+                @click="kindFilter = kf.id"
+              >
+                {{ kf.label }}
+              </button>
+            </div>
+
+            <!-- 分类网格弹出选择器 -->
+            <CategoryFilterPopover
+              v-model="selectedCategory"
+              :categories="categoryOptions"
+              :counts="categoryCountsMap"
+            />
 
             <button
               v-if="selectedDateKey"
               type="button"
-              class="chip-btn chip-active shrink-0 inline-flex items-center gap-1"
+              class="h-8 px-2.5 rounded-xl border bg-[var(--accent-warm-soft)] border-[var(--accent-warm)]/35 text-[var(--accent-warm)] text-[12px] font-medium inline-flex items-center gap-1 cursor-pointer"
               @click="selectedDateKey = ''"
             >
               <span>{{ selectedDateKey }}</span>
               <X class="w-3 h-3" />
             </button>
-
-            <span class="w-px h-3.5 bg-[var(--border-subtle)] mx-1 shrink-0" />
-
-            <button
-              v-for="cat in allCategoriesFilter"
-              :key="cat"
-              type="button"
-              class="chip-btn shrink-0"
-              :class="selectedCategory === cat ? 'chip-active' : 'chip-idle'"
-              @click="selectedCategory = cat"
-            >
-              {{ cat === 'all' ? '全部类目' : cat }}
-            </button>
           </div>
 
-          <div class="inline-flex items-center p-0.5 rounded-lg bg-[var(--paper-subtle)] border border-[var(--border-subtle)] shrink-0">
+          <div
+            role="group"
+            aria-label="展示视图"
+            class="inline-flex items-center p-0.5 rounded-xl bg-[var(--paper-subtle)] border border-[var(--border-subtle)] h-8 shrink-0"
+          >
             <button
               type="button"
-              class="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11.5px] cursor-pointer"
-              :class="appStore.ledgerDisplayMode === 'grouped' ? 'bg-[var(--paper-elevated)] font-medium shadow-xs' : 'text-[var(--ink-muted)]'"
+              class="seg-btn inline-flex items-center gap-1"
+              :aria-pressed="appStore.ledgerDisplayMode === 'grouped'"
               @click="appStore.ledgerDisplayMode = 'grouped'"
             >
-              <LayoutList class="w-3.5 h-3.5" />
+              <LayoutList class="w-3.5 h-3.5" aria-hidden="true" />
               <span>日结</span>
             </button>
             <button
               type="button"
-              class="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11.5px] cursor-pointer"
-              :class="appStore.ledgerDisplayMode === 'table' ? 'bg-[var(--paper-elevated)] font-medium shadow-xs' : 'text-[var(--ink-muted)]'"
+              class="seg-btn inline-flex items-center gap-1"
+              :aria-pressed="appStore.ledgerDisplayMode === 'table'"
               @click="appStore.ledgerDisplayMode = 'table'"
             >
-              <TableIcon class="w-3.5 h-3.5" />
+              <TableIcon class="w-3.5 h-3.5" aria-hidden="true" />
               <span>明细表</span>
             </button>
           </div>
@@ -746,115 +743,169 @@ onBeforeUnmount(() => window.removeEventListener('looseleaf-focus-filter', handl
             <p class="text-[12px]">可在上方快速记账，或切换月份/币种/类目查看历史流水。</p>
           </div>
 
-          <!-- 视图 1：按日分组编辑流 -->
+          <!-- 视图 1：按日分组卡片流 -->
           <div v-else-if="appStore.ledgerDisplayMode === 'grouped'" key="grouped" class="flex flex-col gap-5">
-          <section v-for="group in dayGroups" :key="group.id" class="flex flex-col gap-1">
-            <div class="flex items-center justify-between px-2 py-1.5 text-[11.5px] text-[var(--ink-muted)]">
-              <span class="font-medium">{{ group.title }}</span>
-              <span class="font-mono-tabular flex items-center gap-3">
-                <span v-if="group.incomeTotal > 0" class="text-[var(--accent-moss)]">
-                  +{{ formatYuan(group.incomeTotal, false) }}
+            <section v-for="group in dayGroups" :key="group.id" class="flex flex-col gap-1.5">
+              <div class="flex items-center justify-between px-1.5 py-0.5 text-[11.5px] text-[var(--ink-muted)]">
+                <div class="flex items-center gap-2">
+                  <span class="font-medium text-[var(--ink-secondary)]">{{ group.title }}</span>
+                  <span class="px-1.5 py-0.2 rounded-full bg-[var(--paper-subtle)] font-mono-tabular text-[10px]">
+                    {{ group.transactions.length }} 笔
+                  </span>
+                </div>
+                <span class="font-mono-tabular flex items-center gap-3">
+                  <span v-if="group.incomeTotal > 0" class="text-[var(--accent-moss)] font-medium">
+                    +{{ formatYuan(group.incomeTotal, false) }}
+                  </span>
+                  <span v-if="group.expenseTotal > 0" class="text-[var(--ink-secondary)]">
+                    -{{ formatYuan(group.expenseTotal, false) }}
+                  </span>
                 </span>
-                <span v-if="group.expenseTotal > 0">
-                  -{{ formatYuan(group.expenseTotal, false) }}
-                </span>
-              </span>
-            </div>
+              </div>
 
-            <div class="rounded-2xl bg-[var(--paper-elevated)] border border-[var(--border-subtle)] divide-y divide-[var(--border-subtle)] overflow-hidden">
-              <div
-                v-for="tx in group.transactions"
-                :key="tx.id"
-                class="group px-4 py-3 flex items-center justify-between gap-4 hover:bg-[var(--paper-subtle)]/45 transition-colors"
-              >
-                <div class="flex items-center gap-3 min-w-0">
-                  <span
-                    class="w-2.5 h-2.5 rounded-full shrink-0"
-                    :style="{ backgroundColor: categoryColorVar(tx.category) }"
-                  />
-                  <div class="min-w-0">
-                    <div class="flex flex-wrap items-center gap-2">
-                      <span class="text-[13.5px] font-medium text-[var(--ink-primary)]">
-                        {{ tx.title || tx.category }}
-                      </span>
-                      <span class="text-[11.5px] text-[var(--ink-muted)]">{{ tx.category }}</span>
-                      <span v-if="tx.payment_method" class="text-[11px] text-[var(--ink-muted)]">
-                        · {{ tx.payment_method }}
+              <div class="bento-card divide-y divide-[var(--border-subtle)] overflow-hidden">
+                <div
+                  v-for="tx in group.transactions"
+                  :key="tx.id"
+                  class="group px-4 py-3 flex items-center justify-between gap-4 hover:bg-[var(--paper-subtle)]/40 transition-colors"
+                >
+                  <div class="flex items-center gap-3.5 min-w-0">
+                    <!-- 分类着色图标徽章（点击一键快速归类） -->
+                    <button
+                      type="button"
+                      class="w-9 h-9 rounded-xl shrink-0 flex items-center justify-center border border-transparent hover:border-[var(--border-divider)] hover:scale-105 transition-all cursor-pointer"
+                      :style="{
+                        color: categoryColorVar(tx.category),
+                        backgroundColor: 'color-mix(in srgb, ' + categoryColorVar(tx.category) + ' 11%, transparent)',
+                      }"
+                      title="点击快速调整分类"
+                      :aria-label="`调整分类，当前为 ${tx.category}`"
+                      @click="openQuickCatPicker(tx, $event)"
+                    >
+                      <TransactionCategoryIcon :icon-key="txView(tx).iconKey" class="w-4 h-4" />
+                    </button>
+
+                    <div class="min-w-0 flex flex-col gap-0.5">
+                      <div class="flex flex-wrap items-center gap-1.5">
+                        <span class="text-[13.5px] font-medium text-[var(--ink-primary)] truncate">
+                          {{ txView(tx).displayTitle }}
+                        </span>
+
+                        <span
+                          v-if="txView(tx).isAutoRecorded"
+                          class="px-1.5 py-0.2 rounded bg-[var(--paper-subtle)] border border-[var(--border-subtle)] text-[10px] text-[var(--ink-muted)]"
+                          title="来自手机通知自动记账"
+                        >
+                          自动
+                        </span>
+
+                        <span
+                          v-if="isForeignCurrency(tx.currency)"
+                          class="px-1.5 py-0.2 rounded bg-[var(--paper-subtle)] font-mono-tabular text-[10px] text-[var(--ink-secondary)]"
+                          :title="`锁定汇率 1 ${tx.currency} = ${formatRate(tx.exchange_rate ?? 1)} CNY`"
+                        >
+                          {{ tx.currency }}
+                        </span>
+
+                        <span
+                          v-if="tx.is_installment && tx.installment_months"
+                          class="px-1.5 py-0.2 rounded bg-[var(--accent-warm-soft)] text-[var(--accent-warm)] font-mono-tabular text-[10px]"
+                        >
+                          {{ tx.installment_remain_months ?? tx.installment_months }}/{{ tx.installment_months }} 期
+                        </span>
+
+                        <span
+                          v-if="tx.source === 'installment_repay'"
+                          class="px-1.5 py-0.2 rounded bg-[var(--paper-subtle)] text-[var(--ink-secondary)] text-[10px]"
+                        >
+                          分期还款<template v-if="tx.fee_amount && tx.fee_amount > 0"> · 含息费 {{ formatYuan(tx.fee_amount, false) }}</template>
+                        </span>
+                      </div>
+
+                      <div class="flex flex-wrap items-center gap-1.5 text-[11.5px] text-[var(--ink-muted)]">
+                        <!-- 未归类警示胶囊 / 常规分类微胶囊（均支持点击 1-click 改类） -->
+                        <button
+                          v-if="txView(tx).needsCategorization"
+                          type="button"
+                          class="inline-flex items-center gap-1 px-1.5 py-0.2 rounded-md border border-dashed border-[var(--accent-warm)]/45 bg-[var(--accent-warm-soft)]/60 text-[var(--accent-warm)] text-[10.5px] font-medium hover:bg-[var(--accent-warm-soft)] cursor-pointer transition-colors"
+                          @click="openQuickCatPicker(tx, $event)"
+                        >
+                          <span>待归类 · {{ tx.category }}</span>
+                          <ChevronDown class="w-2.5 h-2.5" aria-hidden="true" />
+                        </button>
+                        <button
+                          v-else-if="txView(tx).showCategoryChip"
+                          type="button"
+                          class="inline-flex items-center gap-1 px-1.5 py-0.2 rounded-md bg-[var(--paper-subtle)] hover:bg-[var(--paper)] border border-transparent hover:border-[var(--border-subtle)] text-[var(--ink-secondary)] text-[11px] cursor-pointer transition-colors"
+                          @click="openQuickCatPicker(tx, $event)"
+                        >
+                          <span>{{ tx.category }}</span>
+                        </button>
+
+                        <span v-if="tx.payment_method">{{ tx.payment_method }}</span>
+                        <span v-if="tx.payment_method && txView(tx).timeText">·</span>
+                        <span v-if="txView(tx).timeText" class="font-mono-tabular">{{ txView(tx).timeText }}</span>
+                      </div>
+
+                      <p
+                        v-if="txView(tx).cleanNote"
+                        class="text-[11.5px] text-[var(--ink-muted)] truncate max-w-[460px]"
+                        :title="txView(tx).rawNote"
+                      >
+                        {{ txView(tx).cleanNote }}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div class="flex items-center gap-3 shrink-0">
+                    <div class="opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity flex items-center gap-1">
+                      <button
+                        type="button"
+                        class="p-1.5 rounded-lg hover:bg-[var(--paper-subtle)] text-[var(--ink-secondary)] cursor-pointer"
+                        aria-label="编辑账目"
+                        @click="appStore.transactionModal = { open: true, editing: tx }"
+                      >
+                        <Edit3 class="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        class="p-1.5 rounded-lg hover:bg-[var(--accent-warm-soft)] text-[var(--accent-warm)] cursor-pointer"
+                        aria-label="删除账目"
+                        @click="askDeleteTx(tx)"
+                      >
+                        <Trash2 class="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    <div class="flex flex-col items-end min-w-[96px]">
+                      <span
+                        class="font-mono-tabular text-[14.5px] font-semibold text-right"
+                        :class="tx.type === 'income' ? 'text-[var(--accent-moss)]' : 'text-[var(--ink-primary)]'"
+                      >
+                        {{ tx.type === 'income' ? '+' : '-' }}{{ formatYuan(tx.amount) }}
                       </span>
                       <span
-                        v-if="isForeignCurrency(tx.currency)"
-                        class="px-1.5 py-0.5 rounded bg-[var(--paper-subtle)] font-mono-tabular text-[10px] text-[var(--ink-secondary)]"
-                        :title="`锁定汇率 1 ${tx.currency} = ${formatRate(tx.exchange_rate ?? 1)} CNY`"
+                        v-if="isForeignCurrency(tx.currency) && (tx.original_amount ?? 0) > 0"
+                        class="font-mono-tabular text-[10.5px] text-[var(--ink-muted)] text-right"
                       >
-                        {{ tx.currency }}
-                      </span>
-                      <span
-                        v-if="tx.is_installment && tx.installment_months"
-                        class="px-1.5 py-0.5 rounded bg-[var(--accent-warm-soft)] text-[var(--accent-warm)] font-mono-tabular text-[10px]"
-                      >
-                        {{ tx.installment_remain_months ?? tx.installment_months }}/{{ tx.installment_months }} 期
-                      </span>
-                      <span
-                        v-if="tx.source === 'installment_repay'"
-                        class="px-1.5 py-0.5 rounded bg-[var(--paper-subtle)] text-[var(--ink-secondary)] text-[10px]"
-                      >
-                        分期还款<template v-if="tx.fee_amount && tx.fee_amount > 0"> · 含息费 {{ formatYuan(tx.fee_amount, false) }}</template>
+                        {{ formatCurrencyAmount(tx.original_amount ?? 0, tx.currency) }}
                       </span>
                     </div>
-                    <p v-if="tx.note" class="text-[11.5px] text-[var(--ink-muted)] truncate max-w-[440px] mt-0.5">
-                      {{ tx.note }}
-                    </p>
-                  </div>
-                </div>
-
-                <div class="flex items-center gap-3 shrink-0">
-                  <div class="opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity flex items-center gap-1">
-                    <button
-                      type="button"
-                      class="p-1.5 rounded-lg hover:bg-[var(--paper-subtle)] text-[var(--ink-secondary)] cursor-pointer"
-                      aria-label="编辑账目"
-                      @click="appStore.transactionModal = { open: true, editing: tx }"
-                    >
-                      <Edit3 class="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      class="p-1.5 rounded-lg hover:bg-[var(--accent-warm-soft)] text-[var(--accent-warm)] cursor-pointer"
-                      aria-label="删除账目"
-                      @click="askDeleteTx(tx)"
-                    >
-                      <Trash2 class="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-
-                  <div class="flex flex-col items-end min-w-[96px]">
-                    <span
-                      class="font-mono-tabular text-[14.5px] font-semibold text-right"
-                      :class="tx.type === 'income' ? 'text-[var(--accent-moss)]' : 'text-[var(--ink-primary)]'"
-                    >
-                      {{ tx.type === 'income' ? '+' : '-' }}{{ formatYuan(tx.amount) }}
-                    </span>
-                    <span
-                      v-if="isForeignCurrency(tx.currency) && (tx.original_amount ?? 0) > 0"
-                      class="font-mono-tabular text-[10.5px] text-[var(--ink-muted)] text-right"
-                    >
-                      {{ formatCurrencyAmount(tx.original_amount ?? 0, tx.currency) }}
-                    </span>
                   </div>
                 </div>
               </div>
-            </div>
-          </section>
-        </div>
+            </section>
+          </div>
 
-        <!-- 视图 2：可排序明细表 -->
-        <div
-          v-else
-          class="rounded-2xl border border-[var(--border-subtle)] bg-[var(--paper-elevated)] overflow-x-auto"
-          role="region"
-          aria-label="收支明细表"
-          tabindex="0"
-        >
+          <!-- 视图 2：可排序明细表 -->
+          <div
+            v-else
+            key="table"
+            class="bento-card overflow-x-auto"
+            role="region"
+            aria-label="收支明细表"
+            tabindex="0"
+          >
           <table class="w-full border-collapse text-left">
             <caption class="sr-only">收支流水明细表</caption>
             <thead>
@@ -900,22 +951,36 @@ onBeforeUnmount(() => window.removeEventListener('looseleaf-focus-filter', handl
                   {{ compactListDate(tx.occurred_at) }}
                 </td>
                 <td class="px-4 py-2.5 whitespace-nowrap">
-                  <span class="inline-flex items-center gap-1.5 text-[12.5px]">
-                    <span class="w-2 h-2 rounded-full" :style="{ backgroundColor: categoryColorVar(tx.category) }" />
+                  <button
+                    type="button"
+                    class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg text-[12px] transition-colors cursor-pointer"
+                    :class="
+                      txView(tx).needsCategorization
+                        ? 'border border-dashed border-[var(--accent-warm)]/45 bg-[var(--accent-warm-soft)]/60 text-[var(--accent-warm)] font-medium'
+                        : 'bg-[var(--paper-subtle)]/75 hover:bg-[var(--paper-subtle)] text-[var(--ink-primary)]'
+                    "
+                    @click="openQuickCatPicker(tx, $event)"
+                  >
+                    <span class="w-2 h-2 rounded-full shrink-0" :style="{ backgroundColor: categoryColorVar(tx.category) }" />
                     <span>{{ tx.category }}</span>
-                  </span>
+                  </button>
                 </td>
                 <td class="px-4 py-2.5">
-                  <span class="font-medium">{{ tx.title || tx.category }}</span>
-                  <span v-if="tx.payment_method" class="text-[11.5px] text-[var(--ink-muted)] ml-2">
-                    {{ tx.payment_method }}
-                  </span>
-                  <span
-                    v-if="isForeignCurrency(tx.currency)"
-                    class="ml-1.5 px-1.5 py-0.5 rounded bg-[var(--paper-subtle)] font-mono-tabular text-[10px] text-[var(--ink-secondary)]"
-                  >
-                    {{ tx.currency }}
-                  </span>
+                  <div class="flex items-center gap-1.5">
+                    <span class="font-medium">{{ txView(tx).displayTitle }}</span>
+                    <span v-if="txView(tx).isAutoRecorded" class="px-1 py-0.2 rounded bg-[var(--paper-subtle)] text-[10px] text-[var(--ink-muted)]">
+                      自动
+                    </span>
+                    <span v-if="tx.payment_method" class="text-[11.5px] text-[var(--ink-muted)] ml-1">
+                      {{ tx.payment_method }}
+                    </span>
+                    <span
+                      v-if="isForeignCurrency(tx.currency)"
+                      class="ml-1 px-1.5 py-0.5 rounded bg-[var(--paper-subtle)] font-mono-tabular text-[10px] text-[var(--ink-secondary)]"
+                    >
+                      {{ tx.currency }}
+                    </span>
+                  </div>
                 </td>
                 <td
                   class="px-4 py-2.5 text-right font-mono-tabular whitespace-nowrap"
@@ -957,20 +1022,59 @@ onBeforeUnmount(() => window.removeEventListener('looseleaf-focus-filter', handl
       </div>
     </div>
     </Transition>
+
+    <!-- 一键行内快速归类悬浮面板 -->
+    <div
+      ref="quickCatPopoverRef"
+      popover="auto"
+      class="atelier-popover manual-anchored-popover w-[280px] p-2.5"
+      @pointerdown.stop
+      @pointerup.stop
+    >
+      <div v-if="quickCatTarget" class="flex flex-col gap-2">
+        <div class="px-1 flex items-center justify-between gap-2 text-[11px]">
+          <span class="font-medium text-[var(--ink-secondary)] truncate">
+            为「{{ txView(quickCatTarget).displayTitle }}」归类
+          </span>
+          <span class="font-mono-tabular text-[var(--ink-muted)] shrink-0">
+            {{ quickCatTarget.type === 'income' ? '收入' : '支出' }}
+          </span>
+        </div>
+
+        <div class="grid grid-cols-3 gap-1.5 max-h-[210px] overflow-y-auto paper-scroll">
+          <button
+            v-for="cat in quickCatChoices"
+            :key="cat"
+            type="button"
+            :disabled="isUpdatingQuickCat"
+            class="px-2 py-1.5 rounded-xl border flex items-center justify-between gap-1 text-[12px] transition-colors cursor-pointer"
+            :class="
+              quickCatTarget.category === cat
+                ? 'bg-[var(--accent-warm-soft)] border-[var(--accent-warm)]/40 text-[var(--ink-primary)] font-medium'
+                : 'bg-[var(--paper-subtle)]/55 border-transparent hover:bg-[var(--paper-subtle)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+            "
+            @click="applyQuickCategory(cat)"
+          >
+            <span class="inline-flex items-center gap-1.5 min-w-0">
+              <span class="w-2 h-2 rounded-full shrink-0" :style="{ backgroundColor: categoryColorVar(cat) }" />
+              <span class="truncate">{{ cat }}</span>
+            </span>
+            <Check v-if="quickCatTarget.category === cat" class="w-3 h-3 text-[var(--accent-warm)] shrink-0" />
+          </button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
 <style scoped>
 @reference "../styles/main.css";
 
-.chip-btn {
-  @apply px-2.5 py-1 rounded-full text-[12px] border transition-colors cursor-pointer;
+.seg-btn {
+  @apply h-7 px-2.5 rounded-[9px] text-[12px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition-all duration-150 cursor-pointer whitespace-nowrap;
 }
-.chip-idle {
-  @apply bg-[var(--paper-subtle)] border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)];
-}
-.chip-active {
-  @apply bg-[var(--accent-warm-soft)] border-[var(--accent-warm)]/40 text-[var(--accent-warm)] font-medium;
+.seg-btn[aria-pressed="true"] {
+  @apply bg-[var(--paper-elevated)] text-[var(--ink-primary)] font-semibold shadow-xs;
 }
 .sort-th-btn {
   @apply w-full px-4 py-2.5 flex items-center gap-1.5 font-medium text-left hover:text-[var(--ink-primary)] cursor-pointer;

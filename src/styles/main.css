@@ -721,3 +721,82 @@ dialog::backdrop {
     animation-duration: 6s;
   }
 }
+
+/* Atelier 悬浮选单动效与视口自适应定位 (per viewport-aware-dropdowns) */
+.atelier-popover {
+  padding: 0;
+  color: var(--ink-primary);
+  background: var(--paper-elevated);
+  border: 1px solid var(--border-divider);
+  border-radius: 1rem;
+  box-shadow:
+    0 12px 32px -8px rgba(25, 23, 22, 0.16),
+    0 2px 6px rgba(25, 23, 22, 0.06);
+  opacity: 0;
+  transition-property: opacity, transform, display, overlay;
+  transition-duration: 160ms;
+  transition-timing-function: var(--ease-smooth);
+  transition-behavior: allow-discrete;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .atelier-popover {
+    transform: translateY(-4px) scale(0.98);
+  }
+}
+
+.atelier-popover:is(:popover-open, .\:popover-open) {
+  opacity: 1;
+
+  @starting-style {
+    opacity: 0;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    transform: translateY(0) scale(1);
+
+    @starting-style {
+      transform: translateY(-4px) scale(0.98);
+    }
+  }
+}
+
+@supports (position-area: block-end) {
+  .atelier-popover.anchored-popover {
+    inset: auto;
+    margin: 6px 0 0 0;
+    position-area: block-end span-inline-end;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  }
+  .atelier-popover.anchored-popover-end {
+    inset: auto;
+    margin: 6px 0 0 0;
+    position-area: block-end span-inline-start;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  }
+}
+
+@supports not (position-area: block-end) {
+  .atelier-popover.anchored-popover,
+  .atelier-popover.anchored-popover-end {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+  }
+}
+
+.atelier-popover.manual-anchored-popover {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .atelier-popover {
+    transition-duration: 0.08s;
+  }
+  .atelier-popover,
+  .atelier-popover:is(:popover-open, .\:popover-open) {
+    transform: none;
+  }
+}

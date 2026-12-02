@@ -58,7 +58,17 @@ describe('transactionDisplay', () => {
     expect(res.showCategoryChip).toBe(false)
   })
 
-  it('handles uncategorized manual entry without title as needing categorization', () => {
+  it('strips space-separated channel prefixes like "微信支付 已支付¥54.00" and replaces bare 其他 title', () => {
+    const autoNoColon = presentTransaction(
+      makeTx({
+        title: '微信支付自动记账',
+        category: '餐饮',
+        amount: 5400,
+        note: '自动记账 (微信支付 - 餐饮): 微信支付 已支付¥54.00',
+      }),
+    )
+    expect(autoNoColon.cleanNote).toBe('')
+
     const res = presentTransaction(
       makeTx({
         title: '其他',
@@ -67,6 +77,7 @@ describe('transactionDisplay', () => {
         note: '',
       }),
     )
+    expect(res.displayTitle).toBe('微信支付收款')
     expect(res.needsCategorization).toBe(true)
     expect(resolveTransactionIconKey('订阅')).toBe('subscription')
     expect(resolveTransactionIconKey('工资')).toBe('salary')

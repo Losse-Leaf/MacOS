@@ -1,8 +1,15 @@
 <script setup lang="ts">
 import { computed, ref, useId } from 'vue'
 import { Check, ChevronDown } from 'lucide-vue-next'
-import { COMMON_CURRENCIES, currencyInfo, formatRate, lookupRateToCny, type CurrencyInfo } from '../../utils/currency'
+import { COMMON_CURRENCIES, currencyInfo, lookupRateToCny, type CurrencyInfo } from '../../utils/currency'
 import { positionPopoverToTrigger, supportsCssPositionArea } from '../../utils/popoverPosition'
+
+function formatCompactRate(rate: number): string {
+  if (!Number.isFinite(rate) || rate <= 0) return '1.00'
+  if (rate >= 1) return rate.toFixed(2)
+  if (rate >= 0.1) return rate.toFixed(3)
+  return rate.toFixed(4)
+}
 
 const props = withDefaults(
   defineProps<{
@@ -96,7 +103,7 @@ function selectCode(code: string) {
         >
           <div class="min-w-0 flex items-center gap-2">
             <span
-              class="w-7 h-6 rounded-lg flex items-center justify-center font-mono-tabular text-[11px] font-semibold shrink-0"
+              class="min-w-8 px-1 h-6 rounded-lg flex items-center justify-center font-mono-tabular text-[11px] font-semibold shrink-0"
               :class="
                 current.code === item.code
                   ? 'bg-[var(--accent-warm)] text-white'
@@ -113,7 +120,7 @@ function selectCode(code: string) {
                 <span class="text-[11px] text-[var(--ink-muted)] truncate">{{ item.name }}</span>
               </div>
               <div v-if="item.code !== 'CNY'" class="font-mono-tabular text-[10px] text-[var(--ink-muted)]">
-                ≈ ¥{{ formatRate(lookupRateToCny(item.code, rates)) }}
+                ≈ ¥{{ formatCompactRate(lookupRateToCny(item.code, rates)) }}
               </div>
               <div v-else class="text-[10px] text-[var(--ink-muted)]">本位币</div>
             </div>

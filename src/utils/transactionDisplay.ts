@@ -108,16 +108,24 @@ export function resolveTransactionIconKey(category: string, type?: string): Tran
 function cleanAutoTitle(rawTitle: string, tx: Pick<Transaction, 'type' | 'payment_method' | 'category'>): string {
   const t = rawTitle.trim()
   const isIncome = tx.type === 'income'
-  if (t === '微信支付自动记账') return isIncome ? '微信收款' : '微信支付消费'
+  const pm = (tx.payment_method ?? '').trim()
+  const cleanPm = pm && pm !== '其他' ? pm : ''
+
+  if (t === '微信支付自动记账') return isIncome ? '微信支付收款' : '微信支付消费'
   if (t === '支付宝自动记账') return isIncome ? '支付宝收款' : '支付宝消费'
   if (t === '银行卡自动记账') return isIncome ? '银行卡入账' : '银行卡消费'
   if (t === '自动记账' || t === '自动记账: 收到款项' || t === '自动记账：收到款项') {
-    if (tx.payment_method && tx.payment_method !== '其他') {
-      return isIncome ? `${tx.payment_method}入账` : `${tx.payment_method}消费`
+    if (cleanPm) {
+      return isIncome ? `${cleanPm}收款` : `${cleanPm}消费`
     }
     return isIncome ? '自动入账' : '自动消费'
   }
-  if (!t) return tx.category || (isIncome ? '未命名入账' : '未命名消费')
+  if (!t || t === '其他' || t === '其他收入') {
+    if (cleanPm) {
+      return isIncome ? `${cleanPm}收款` : `${cleanPm}消费`
+    }
+    return tx.category || (isIncome ? '未命名入账' : '未命名消费')
+  }
   return t
 }
 
@@ -129,9 +137,12 @@ function cleanAutoNote(rawNote: string): string {
   text = text.replace(/^自动记账\s*(?:\([^)]*\))?\s*[:：]\s*/, '').trim()
   if (!text) return ''
 
-  // 去掉微信/支付宝折叠通知噪声 "[3条]微信支付: "
+  // 去掉微信/支付宝折叠通知头与重复渠道前缀（必须后跟空格、冒号或 [N条]，不误伤「支付宝向星巴克…」等完整语句）
   text = text
-    .replace(/^(?:微信支付|支付宝)?\s*(?:\[\d+条\])?\s*(?:微信支付|支付宝)?\s*[:：]\s*/, '')
+    .replace(
+      /^(?:(?:微信支付|支付宝|财付通|云闪付|银联|银行卡)(?:\s+|[:：]\s*|(?=\[\d+条\]))|\[\d+条\]\s*)+/,
+      '',
+    )
     .trim()
   if (!text) return ''
 

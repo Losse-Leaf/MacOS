@@ -593,7 +593,7 @@ onBeforeUnmount(() => window.removeEventListener('looseleaf-focus-filter', handl
               </div>
 
               <article
-                v-if="paymentBreakdown.length > 0"
+                v-if="paymentBreakdown.length > 1"
                 class="bento-card px-5 py-3.5 flex flex-col gap-2.5"
               >
                 <div class="flex items-center justify-between text-[11.5px]">

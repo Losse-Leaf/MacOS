@@ -8,6 +8,7 @@ import {
   buildInstallmentInsights,
   buildMonthlyTrend,
   buildPaymentBreakdown,
+  buildSavingsInsight,
   buildWishlistInsights,
   computeMoMDelta,
   computeSavingsRate,
@@ -108,6 +109,41 @@ describe('dashboardMetrics', () => {
     expect(computeMoMDelta(5000, 10000)).toEqual({ percent: -50, direction: 'down' })
     expect(computeSavingsRate(800000, 20000)).toBe(98)
     expect(computeSavingsRate(0, 20000)).toBeNull()
+    expect(buildSavingsInsight(800000, 20000)).toEqual({
+      rate: 98,
+      ringPct: 98,
+      ringLabel: '98%',
+      deficitCents: 0,
+      tone: 'moss',
+    })
+    expect(buildSavingsInsight(5000, 5000)).toEqual({
+      rate: 0,
+      ringPct: 0,
+      ringLabel: '0%',
+      deficitCents: 0,
+      tone: 'moss',
+    })
+    expect(buildSavingsInsight(650, 7550)).toEqual({
+      rate: -1062,
+      ringPct: 100,
+      ringLabel: '超支',
+      deficitCents: 6900,
+      tone: 'warm',
+    })
+    expect(buildSavingsInsight(0, 7550)).toEqual({
+      rate: null,
+      ringPct: 0,
+      ringLabel: '—',
+      deficitCents: 7550,
+      tone: 'muted',
+    })
+    expect(buildSavingsInsight(0, 0)).toEqual({
+      rate: null,
+      ringPct: 0,
+      ringLabel: '—',
+      deficitCents: 0,
+      tone: 'muted',
+    })
 
     const entries: LifeEntry[] = [
       {

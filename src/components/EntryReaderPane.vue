@@ -339,14 +339,14 @@ function tileSpanClass(total: number, index: number): string {
               aria-label="发生时刻"
               class="px-2.5 py-1.5 rounded-lg bg-[var(--paper-subtle)] border border-[var(--border-subtle)] text-[12px] font-mono-tabular text-[var(--ink-primary)]"
             />
-            <div class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[var(--paper-subtle)] border border-[var(--border-subtle)]">
+            <div class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[var(--paper-subtle)] border border-[var(--border-subtle)] focus-within:border-[var(--accent-warm)]/55 focus-within:ring-2 focus-within:ring-[var(--accent-warm-soft)] transition-all">
               <MapPin class="w-3.5 h-3.5 text-[var(--ink-muted)]" />
               <input
                 v-model="editLocation"
                 type="text"
                 placeholder="地点（可选）"
                 aria-label="地点"
-                class="bg-transparent text-[12px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] w-44"
+                class="bg-transparent text-[12px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] w-44 focus-visible:shadow-none focus-visible:border-transparent focus-visible:outline-none"
               />
             </div>
           </div>
@@ -356,7 +356,7 @@ function tileSpanClass(total: number, index: number): string {
             type="text"
             placeholder="标题（可留空，自动取正文首行）"
             aria-label="标题"
-            class="w-full bg-transparent font-serif-editorial text-[28px] font-semibold text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]/60 border-b border-[var(--border-subtle)] pb-2"
+            class="w-full bg-transparent font-serif-editorial text-[28px] font-semibold text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]/60 border-b border-[var(--border-subtle)] focus-visible:shadow-none focus-visible:outline-none focus-visible:border-b-[var(--accent-warm)]/60 pb-2"
           />
 
           <textarea
@@ -365,7 +365,7 @@ function tileSpanClass(total: number, index: number): string {
             rows="10"
             placeholder="写下此刻的想法… 支持直接 ⌘V 粘贴或拖拽图片"
             aria-label="正文"
-            class="w-full bg-transparent text-[15.5px] leading-[1.9] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]/60 resize-y min-h-[220px]"
+            class="w-full bg-transparent text-[15.5px] leading-[1.9] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)]/60 resize-y min-h-[220px] focus-visible:shadow-none focus-visible:border-transparent focus-visible:outline-none"
           />
 
           <div class="p-3.5 rounded-2xl bg-[var(--paper-subtle)]/70 border border-[var(--border-subtle)] flex flex-col gap-3">

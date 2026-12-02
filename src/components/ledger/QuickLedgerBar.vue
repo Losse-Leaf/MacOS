@@ -92,7 +92,7 @@ async function submitQuick() {
       type="text"
       placeholder="快速记账：42.5 咖啡、$19.99 Claude、+3500 稿费… 回车即记"
       aria-label="快速记账输入框"
-      class="flex-1 min-w-[200px] h-8 bg-transparent text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
+      class="flex-1 min-w-[200px] h-8 bg-transparent text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none focus-visible:shadow-none focus-visible:border-transparent focus-visible:outline-none"
     />
 
     <Transition name="pane-glide">

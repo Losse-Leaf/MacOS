@@ -35,12 +35,15 @@ function cellLevel(cell: HeatmapCell): 0 | 1 | 2 | 3 | 4 {
   return cell.allLevel
 }
 
+function levelBg(lvl: number): string {
+  if (lvl <= 0) return 'var(--paper-subtle)'
+  const token = heatMode.value === 'entries' ? 'var(--accent-moss)' : 'var(--accent-warm)'
+  const mixPcts = ['0%', '26%', '48%', '74%', '96%']
+  return `color-mix(in srgb, ${token} ${mixPcts[lvl] ?? '96%'}, var(--paper-subtle))`
+}
+
 function cellBg(cell: HeatmapCell): string {
-  const lvl = cellLevel(cell)
-  if (lvl === 0) return 'var(--paper-subtle)'
-  const base = heatMode.value === 'entries' ? '56, 87, 69' : '168, 75, 40'
-  const alphas = ['0', '0.24', '0.46', '0.72', '0.96']
-  return `rgba(${base}, ${alphas[lvl]})`
+  return levelBg(cellLevel(cell))
 }
 
 const monthLabels = computed(() =>
@@ -173,12 +176,7 @@ const hoveredSummary = computed(() => {
           v-for="lvl in [0, 1, 2, 3, 4]"
           :key="lvl"
           class="w-2.5 h-2.5 rounded-[2.5px] border border-[var(--border-subtle)]/60"
-          :style="{
-            backgroundColor:
-              lvl === 0
-                ? 'var(--paper-subtle)'
-                : `rgba(${heatMode === 'entries' ? '56, 87, 69' : '168, 75, 40'}, ${['0', '0.24', '0.46', '0.72', '0.96'][lvl]})`,
-          }"
+          :style="{ backgroundColor: levelBg(lvl) }"
         />
         <span>浓</span>
       </div>

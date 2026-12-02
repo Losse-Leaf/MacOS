@@ -147,7 +147,7 @@ async function submit() {
     ref="dialogRef"
     closedby="any"
     aria-labelledby="new-entry-dialog-title"
-    class="w-[680px] rounded-2xl bg-[var(--paper-elevated)] border border-[var(--border-subtle)] shadow-xl overflow-hidden"
+    class="w-[680px] rounded-2xl bg-[var(--paper-elevated)] border border-[var(--border-divider)] shadow-xl overflow-hidden"
     @cancel="handleCancel"
     @close="appStore.showNewEntryModal = false"
   >
@@ -225,14 +225,14 @@ async function submit() {
             aria-label="发生时刻"
             class="px-2.5 py-1.5 rounded-lg bg-[var(--paper-subtle)] border border-[var(--border-subtle)] text-[12px] font-mono-tabular"
           />
-          <div class="flex-1 min-w-[180px] flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[var(--paper-subtle)] border border-[var(--border-subtle)]">
+          <div class="flex-1 min-w-[180px] flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[var(--paper-subtle)] border border-[var(--border-subtle)] focus-within:border-[var(--accent-warm)]/55 focus-within:ring-2 focus-within:ring-[var(--accent-warm-soft)] transition-all">
             <MapPin class="w-3.5 h-3.5 text-[var(--ink-muted)]" />
             <input
               v-model="locationInput"
               type="text"
               placeholder="地点（可选）"
               aria-label="地点"
-              class="w-full bg-transparent text-[12px] text-[var(--ink-primary)]"
+              class="w-full bg-transparent text-[12px] text-[var(--ink-primary)] focus-visible:shadow-none focus-visible:border-transparent focus-visible:outline-none"
             />
           </div>
         </div>

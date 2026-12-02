@@ -38,8 +38,8 @@ import {
   buildEditorialStats,
   buildForeignBreakdown,
   buildMonthlyTrend,
+  buildSavingsInsight,
   computeMoMDelta,
-  computeSavingsRate,
   estimateReadingStats,
   type HeatmapCell,
 } from '../utils/dashboardMetrics'
@@ -110,7 +110,7 @@ const momExpenseDelta = computed(() =>
   computeMoMDelta(monthExpenseCents.value, prevMonthPoint.value?.expense ?? 0),
 )
 
-const savingsRate = computed(() => computeSavingsRate(monthIncomeCents.value, monthExpenseCents.value))
+const savingsInsight = computed(() => buildSavingsInsight(monthIncomeCents.value, monthExpenseCents.value))
 
 const currentDailySeries = computed(() =>
   buildDailySeries(appStore.transactions, nowParts.value.year, nowParts.value.month),
@@ -376,15 +376,19 @@ function handleDonutSelect() {
                   cy="28"
                   r="22"
                   fill="none"
-                  :stroke="(savingsRate ?? 0) >= 0 ? 'var(--accent-moss)' : 'var(--accent-warm)'"
+                  :stroke="savingsInsight.tone === 'warm' ? 'var(--accent-warm)' : 'var(--accent-moss)'"
+                  :stroke-opacity="savingsInsight.tone === 'warm' ? 0.32 : 1"
                   stroke-width="5"
                   stroke-linecap="round"
-                  :stroke-dasharray="`${Math.max(0, Math.min(100, savingsRate ?? 0)) * 1.382} 138.2`"
+                  :stroke-dasharray="`${savingsInsight.ringPct * 1.382} 138.2`"
                   class="transition-[stroke-dasharray] duration-500"
                 />
               </svg>
-              <span class="absolute font-mono-tabular text-[10.5px] font-semibold text-[var(--ink-primary)]">
-                {{ savingsRate !== null ? `${savingsRate}%` : '—' }}
+              <span
+                class="absolute font-mono-tabular text-[10.5px] font-semibold"
+                :class="savingsInsight.tone === 'warm' ? 'text-[var(--accent-warm)]' : 'text-[var(--ink-primary)]'"
+              >
+                {{ savingsInsight.ringLabel }}
               </span>
             </div>
           </article>

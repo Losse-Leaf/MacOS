@@ -320,7 +320,7 @@ async function submit() {
     ref="dialogRef"
     closedby="any"
     aria-labelledby="tx-dialog-title"
-    class="w-[520px] rounded-2xl bg-[var(--paper-elevated)] border border-[var(--border-subtle)] shadow-xl overflow-hidden"
+    class="w-[520px] rounded-2xl bg-[var(--paper-elevated)] border border-[var(--border-divider)] shadow-xl overflow-hidden"
     @cancel="handleCancel"
     @close="appStore.transactionModal = { open: false, editing: null }"
   >

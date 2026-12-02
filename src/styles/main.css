@@ -219,26 +219,6 @@
   --scrollbar-thumb: var(--scrollbar-thumb-dark);
 }
 
-html,
-body,
-#app {
-  height: 100%;
-  margin: 0;
-  padding: 0;
-  background-color: var(--canvas);
-  color: var(--ink-primary);
-  font-family: var(--font-sans);
-  accent-color: var(--accent-warm);
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-  user-select: none;
-}
-
-.selectable-text {
-  user-select: text;
-  -webkit-user-select: text;
-}
-
 @utility font-serif-editorial {
   font-family: var(--font-serif);
 }
@@ -248,117 +228,117 @@ body,
   font-variant-numeric: tabular-nums;
 }
 
-::selection {
-  background-color: var(--accent-warm-soft);
-  color: var(--ink-primary);
-}
-
-button:focus-visible,
-a:focus-visible,
-input:focus-visible,
-textarea:focus-visible,
-select:focus-visible,
-[tabindex]:focus-visible {
-  outline: 2px solid var(--accent-warm);
-  outline-offset: 2px;
-}
-
-/* 细滚动条 + Safari 回退 (per customize-scrollbar-color-and-thickness) */
-.paper-scroll {
-  scrollbar-width: thin;
-  scrollbar-color: var(--scrollbar-thumb) transparent;
-}
-
-@supports not (scrollbar-color: auto) {
-  .paper-scroll {
-    scrollbar-width: auto;
+@layer base {
+  html,
+  body,
+  #app {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: var(--canvas);
+    color: var(--ink-primary);
+    font-family: var(--font-sans);
+    accent-color: var(--accent-warm);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    user-select: none;
   }
-  .paper-scroll::-webkit-scrollbar {
-    width: 7px;
-    height: 7px;
-  }
-  .paper-scroll::-webkit-scrollbar-track {
-    background: transparent;
-  }
-  .paper-scroll::-webkit-scrollbar-thumb {
-    background: var(--scrollbar-thumb);
-    border-radius: 9999px;
-  }
-}
 
-/* 顶层原生 <dialog> 入场/退场过渡动画 (per animate-to-from-top-layer + dialog guides) */
-dialog {
-  color: var(--ink-primary);
-  background: transparent;
-  border: none;
-  padding: 0;
-  max-width: calc(100vw - 32px);
-  max-height: calc(100vh - 32px);
-  margin: auto;
-  opacity: 0;
-  transition-property: opacity, transform, display, overlay;
-  transition-duration: 0.2s;
-  transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
-  transition-behavior: allow-discrete;
-}
+  ::selection {
+    background-color: var(--accent-warm-soft);
+    color: var(--ink-primary);
+  }
 
-@media (prefers-reduced-motion: no-preference) {
+  button:focus-visible,
+  a:focus-visible,
+  select:focus-visible,
+  [tabindex]:not([tabindex="-1"]):focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--accent-warm) 75%, transparent);
+    outline-offset: 2px;
+  }
+
+  input:not([type="checkbox"]):not([type="radio"]):focus-visible,
+  textarea:focus-visible {
+    outline: none;
+    border-color: color-mix(in srgb, var(--accent-warm) 55%, transparent);
+    box-shadow: 0 0 0 3px var(--accent-warm-soft);
+  }
+
+  input[type="checkbox"]:focus-visible,
+  input[type="radio"]:focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--accent-warm) 75%, transparent);
+    outline-offset: 2px;
+  }
+
+  /* 顶层原生 <dialog> 入场/退场过渡动画 (per animate-to-from-top-layer + dialog guides) */
   dialog {
-    transform: translateY(8px) scale(0.985);
-  }
-}
-
-dialog:modal {
-  overscroll-behavior: contain;
-}
-
-dialog::backdrop {
-  overflow: hidden;
-  overscroll-behavior: contain;
-  background-color: rgba(16, 15, 14, 0);
-  backdrop-filter: blur(0px);
-  transition-property: background-color, backdrop-filter, display, overlay;
-  transition-duration: 0.2s;
-  transition-timing-function: ease-out;
-  transition-behavior: allow-discrete;
-}
-
-:is(dialog[open]):where(:not([data-closing])) {
-  opacity: 1;
-
-  @starting-style {
+    color: var(--ink-primary);
+    background: transparent;
+    border: none;
+    padding: 0;
+    max-width: calc(100vw - 32px);
+    max-height: calc(100vh - 32px);
+    margin: auto;
     opacity: 0;
+    transition-property: opacity, transform, display, overlay;
+    transition-duration: 0.2s;
+    transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+    transition-behavior: allow-discrete;
   }
 
   @media (prefers-reduced-motion: no-preference) {
-    transform: translateY(0) scale(1);
-
-    @starting-style {
+    dialog {
       transform: translateY(8px) scale(0.985);
     }
   }
 
-  &::backdrop {
-    background-color: rgba(16, 15, 14, 0.44);
-    backdrop-filter: blur(5px);
+  dialog:modal {
+    overscroll-behavior: contain;
+  }
+
+  dialog::backdrop {
+    overflow: hidden;
+    overscroll-behavior: contain;
+    background-color: rgba(16, 15, 14, 0);
+    backdrop-filter: blur(0px);
+    transition-property: background-color, backdrop-filter, display, overlay;
+    transition-duration: 0.2s;
+    transition-timing-function: ease-out;
+    transition-behavior: allow-discrete;
+  }
+
+  :is(dialog[open]):where(:not([data-closing])) {
+    opacity: 1;
 
     @starting-style {
-      background-color: rgba(16, 15, 14, 0);
-      backdrop-filter: blur(0px);
+      opacity: 0;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      transform: translateY(0) scale(1);
+
+      @starting-style {
+        transform: translateY(8px) scale(0.985);
+      }
+    }
+
+    &::backdrop {
+      background-color: rgba(16, 15, 14, 0.44);
+      backdrop-filter: blur(5px);
+
+      @starting-style {
+        background-color: rgba(16, 15, 14, 0);
+        backdrop-filter: blur(0px);
+      }
     }
   }
-}
 
-@media (prefers-reduced-motion: reduce) {
-  dialog,
-  dialog::backdrop {
-    transition-duration: 0.1s;
+  @media (prefers-reduced-motion: reduce) {
+    dialog,
+    dialog::backdrop {
+      transition-duration: 0.1s;
+    }
   }
-}
-
-/* 舞台切换 & View Transitions & 流体折叠/列表动效 (per same-document-transitions, animate-to-intrinsic-sizes, motion) */
-.workspace-stage {
-  view-transition-name: workspace-stage;
 }
 
 @keyframes vt-stage-out {
@@ -391,110 +371,10 @@ dialog::backdrop {
   animation: vt-stage-in 240ms var(--ease-smooth) both;
 }
 
-.toast-pop-enter-active,
-.toast-pop-leave-active {
-  transition: opacity 220ms var(--ease-smooth), transform 260ms var(--ease-spring);
-}
-
-.toast-pop-enter-from,
-.toast-pop-leave-to {
-  opacity: 0;
-  transform: translateY(10px) scale(0.96);
-}
-
-.monograph-fade-enter-active {
-  transition: opacity 210ms var(--ease-smooth), transform 230ms var(--ease-smooth);
-}
-
-.monograph-fade-leave-active {
-  transition: opacity 130ms ease-out, transform 140ms ease-out;
-}
-
-.monograph-fade-enter-from {
-  opacity: 0;
-  transform: translateY(6px);
-}
-
-.monograph-fade-leave-to {
-  opacity: 0;
-  transform: translateY(-4px);
-}
-
-.pane-glide-enter-active {
-  transition: opacity 190ms var(--ease-smooth), transform 210ms var(--ease-smooth);
-}
-
-.pane-glide-leave-active {
-  transition: opacity 120ms ease-out, transform 130ms ease-out;
-}
-
-.pane-glide-enter-from {
-  opacity: 0;
-  transform: translateY(5px);
-}
-
-.pane-glide-leave-to {
-  opacity: 0;
-  transform: translateY(-3px);
-}
-
-.card-choreo-move,
-.card-choreo-enter-active,
-.card-choreo-leave-active {
-  transition: opacity 260ms var(--ease-smooth), transform 300ms var(--ease-smooth);
-}
-
-.card-choreo-enter-from,
-.card-choreo-leave-to {
-  opacity: 0;
-  transform: translateY(8px) scale(0.97);
-}
-
-.card-choreo-leave-active {
-  position: absolute;
-}
-
-/* 高度平滑展开/收起：grid-template-rows 兼容 Safari/WKWebView + interpolate-size 渐进增强 */
-.collapse-grid {
-  display: grid;
-  grid-template-rows: 0fr;
-  opacity: 0;
-  transition:
-    grid-template-rows 280ms var(--ease-smooth),
-    opacity 220ms ease;
-}
-
-.collapse-grid[data-open="true"] {
-  grid-template-rows: 1fr;
-  opacity: 1;
-}
-
-.collapse-grid-inner {
-  min-height: 0;
-  overflow: hidden;
-}
-
-/* 阅读视口顶部进度发丝线（CSS scroll-driven animations，无支持时静默隐藏） */
-.reader-scroll-progress {
-  display: none;
-}
-
-@supports (animation-timeline: scroll()) {
-  @media (prefers-reduced-motion: no-preference) {
-    .reader-scroll-progress {
-      display: block;
-      position: sticky;
-      top: 0;
-      left: 0;
-      right: 0;
-      height: 2px;
-      z-index: 20;
-      background: linear-gradient(90deg, var(--accent-warm), var(--accent-moss));
-      transform-origin: left center;
-      transform: scaleX(0);
-      animation: reader-progress-fill linear both;
-      animation-timeline: scroll(nearest block);
-    }
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-old(workspace-stage),
+  ::view-transition-new(workspace-stage) {
+    animation: none;
   }
 }
 
@@ -507,119 +387,6 @@ dialog::backdrop {
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  ::view-transition-old(workspace-stage),
-  ::view-transition-new(workspace-stage) {
-    animation: none;
-  }
-  .toast-pop-enter-from,
-  .toast-pop-leave-to,
-  .monograph-fade-enter-from,
-  .monograph-fade-leave-to,
-  .pane-glide-enter-from,
-  .pane-glide-leave-to,
-  .card-choreo-enter-from,
-  .card-choreo-leave-to {
-    transform: none;
-  }
-  .collapse-grid {
-    transition-duration: 0.08s;
-  }
-}
-
-/* Bento 响应式容器查询与数据大盘动效体系 (per size-aware-styling, physics-based-easing, dynamic-sibling-animations, motion) */
-.bento-container {
-  container-type: inline-size;
-}
-
-.bento-kpi-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 1rem;
-}
-
-@container (min-width: 780px) {
-  .bento-kpi-grid {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
-}
-
-.bento-split-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 1rem;
-}
-
-.bento-col-7,
-.bento-col-5,
-.bento-col-6 {
-  min-width: 0;
-}
-
-@container (min-width: 820px) {
-  .bento-split-grid {
-    grid-template-columns: repeat(12, minmax(0, 1fr));
-  }
-  .bento-col-7 {
-    grid-column: span 7 / span 7;
-  }
-  .bento-col-5 {
-    grid-column: span 5 / span 5;
-  }
-  .bento-col-6 {
-    grid-column: span 6 / span 6;
-  }
-}
-
-.bento-card {
-  position: relative;
-  background-color: var(--paper-elevated);
-  border: 1px solid var(--border-subtle);
-  border-radius: 1rem;
-  box-shadow: var(--shadow-card);
-  transition:
-    border-color 0.2s ease,
-    background-color 0.2s ease,
-    box-shadow 0.24s var(--ease-smooth);
-}
-
-.bento-card::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  pointer-events: none;
-  opacity: 0;
-  background: radial-gradient(500px circle at 20% 0%, color-mix(in srgb, var(--accent-warm) 6%, transparent), transparent 60%);
-  transition: opacity 0.28s ease;
-}
-
-.bento-card:hover {
-  border-color: var(--border-divider);
-}
-
-.bento-card:hover::after {
-  opacity: 1;
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .bento-card-interactive {
-    transition:
-      transform 0.38s var(--ease-spring),
-      border-color 0.2s ease,
-      box-shadow 0.26s var(--ease-smooth);
-  }
-  @supports (transition-timing-function: linear(0, 1)) {
-    .bento-card-interactive {
-      transition-timing-function: var(--ease-spring-physics), ease, var(--ease-smooth);
-    }
-  }
-  .bento-card-interactive:hover {
-    transform: translateY(-2px);
-    box-shadow: 0 8px 24px -8px rgba(25, 23, 22, 0.12), 0 2px 6px rgba(25, 23, 22, 0.05);
-  }
-}
-
 @keyframes bento-enter {
   from {
     opacity: 0;
@@ -628,43 +395,6 @@ dialog::backdrop {
   to {
     opacity: 1;
     transform: translateY(0) scale(1);
-  }
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .stagger-grid > * {
-    --stagger-step: 45ms;
-    animation: bento-enter 0.42s var(--ease-smooth) both;
-  }
-
-  @supports (animation-delay: calc(sibling-index() * 0.1s)) {
-    .stagger-grid > * {
-      animation-delay: calc((sibling-index() - 1) * var(--stagger-step));
-    }
-  }
-
-  @supports not (animation-delay: calc(sibling-index() * 0.1s)) {
-    .stagger-grid > *:nth-child(1) { animation-delay: 0ms; }
-    .stagger-grid > *:nth-child(2) { animation-delay: 45ms; }
-    .stagger-grid > *:nth-child(3) { animation-delay: 90ms; }
-    .stagger-grid > *:nth-child(4) { animation-delay: 135ms; }
-    .stagger-grid > *:nth-child(5) { animation-delay: 180ms; }
-    .stagger-grid > *:nth-child(6) { animation-delay: 225ms; }
-    .stagger-grid > *:nth-child(7) { animation-delay: 270ms; }
-    .stagger-grid > *:nth-child(8) { animation-delay: 315ms; }
-    .stagger-grid > *:nth-child(9) { animation-delay: 360ms; }
-    .stagger-grid > *:nth-child(10) { animation-delay: 405ms; }
-    .stagger-grid > *:nth-child(11) { animation-delay: 450ms; }
-    .stagger-grid > *:nth-child(12) { animation-delay: 495ms; }
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .stagger-grid > * {
-    animation: none;
-  }
-  .bento-card-interactive:hover {
-    transform: none;
   }
 }
 
@@ -688,115 +418,403 @@ dialog::backdrop {
   }
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .chart-bar-anim {
-    transform-box: fill-box;
-    transform-origin: bottom center;
-    animation: bar-grow-y 0.48s var(--ease-smooth) both;
+@layer components {
+  .selectable-text {
+    user-select: text;
+    -webkit-user-select: text;
   }
-  .chart-line-anim {
-    stroke-dasharray: 1000;
-    animation: path-reveal 0.8s var(--ease-smooth) both;
+
+  /* 细滚动条 + Safari 回退 (per customize-scrollbar-color-and-thickness) */
+  .paper-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
   }
-}
 
-/* macOS 标题栏拖拽区域 */
-.tauri-drag {
-  -webkit-app-region: drag;
-}
-
-.tauri-no-drag,
-.tauri-drag button,
-.tauri-drag input,
-.tauri-drag textarea,
-.tauri-drag a,
-.tauri-drag select,
-.tauri-drag [role="button"] {
-  -webkit-app-region: no-drag;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .animate-spin,
-  .animate-pulse {
-    animation-duration: 6s;
+  @supports not (scrollbar-color: auto) {
+    .paper-scroll {
+      scrollbar-width: auto;
+    }
+    .paper-scroll::-webkit-scrollbar {
+      width: 7px;
+      height: 7px;
+    }
+    .paper-scroll::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    .paper-scroll::-webkit-scrollbar-thumb {
+      background: var(--scrollbar-thumb);
+      border-radius: 9999px;
+    }
   }
-}
 
-/* Atelier 悬浮选单动效与视口自适应定位 (per viewport-aware-dropdowns) */
-.atelier-popover {
-  padding: 0;
-  color: var(--ink-primary);
-  background: var(--paper-elevated);
-  border: 1px solid var(--border-divider);
-  border-radius: 1rem;
-  box-shadow:
-    0 12px 32px -8px rgba(25, 23, 22, 0.16),
-    0 2px 6px rgba(25, 23, 22, 0.06);
-  opacity: 0;
-  transition-property: opacity, transform, display, overlay;
-  transition-duration: 160ms;
-  transition-timing-function: var(--ease-smooth);
-  transition-behavior: allow-discrete;
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .atelier-popover {
-    transform: translateY(-4px) scale(0.98);
+  /* 舞台切换 & View Transitions & 流体折叠/列表动效 (per same-document-transitions, animate-to-intrinsic-sizes, motion) */
+  .workspace-stage {
+    view-transition-name: workspace-stage;
   }
-}
 
-.atelier-popover:is(:popover-open, .\:popover-open) {
-  opacity: 1;
+  .toast-pop-enter-active,
+  .toast-pop-leave-active {
+    transition: opacity 220ms var(--ease-smooth), transform 260ms var(--ease-spring);
+  }
 
-  @starting-style {
+  .toast-pop-enter-from,
+  .toast-pop-leave-to {
     opacity: 0;
+    transform: translateY(10px) scale(0.96);
+  }
+
+  .monograph-fade-enter-active {
+    transition: opacity 210ms var(--ease-smooth), transform 230ms var(--ease-smooth);
+  }
+
+  .monograph-fade-leave-active {
+    transition: opacity 130ms ease-out, transform 140ms ease-out;
+  }
+
+  .monograph-fade-enter-from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+
+  .monograph-fade-leave-to {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+
+  .pane-glide-enter-active {
+    transition: opacity 190ms var(--ease-smooth), transform 210ms var(--ease-smooth);
+  }
+
+  .pane-glide-leave-active {
+    transition: opacity 120ms ease-out, transform 130ms ease-out;
+  }
+
+  .pane-glide-enter-from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+
+  .pane-glide-leave-to {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+
+  .card-choreo-move,
+  .card-choreo-enter-active,
+  .card-choreo-leave-active {
+    transition: opacity 260ms var(--ease-smooth), transform 300ms var(--ease-smooth);
+  }
+
+  .card-choreo-enter-from,
+  .card-choreo-leave-to {
+    opacity: 0;
+    transform: translateY(8px) scale(0.97);
+  }
+
+  .card-choreo-leave-active {
+    position: absolute;
+  }
+
+  /* 高度平滑展开/收起：grid-template-rows 兼容 Safari/WKWebView + interpolate-size 渐进增强 */
+  .collapse-grid {
+    display: grid;
+    grid-template-rows: 0fr;
+    opacity: 0;
+    transition:
+      grid-template-rows 280ms var(--ease-smooth),
+      opacity 220ms ease;
+  }
+
+  .collapse-grid[data-open="true"] {
+    grid-template-rows: 1fr;
+    opacity: 1;
+  }
+
+  .collapse-grid-inner {
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  /* 阅读视口顶部进度发丝线（CSS scroll-driven animations，无支持时静默隐藏） */
+  .reader-scroll-progress {
+    display: none;
+  }
+
+  @supports (animation-timeline: scroll()) {
+    @media (prefers-reduced-motion: no-preference) {
+      .reader-scroll-progress {
+        display: block;
+        position: sticky;
+        top: 0;
+        left: 0;
+        right: 0;
+        height: 2px;
+        z-index: 20;
+        background: linear-gradient(90deg, var(--accent-warm), var(--accent-moss));
+        transform-origin: left center;
+        transform: scaleX(0);
+        animation: reader-progress-fill linear both;
+        animation-timeline: scroll(nearest block);
+      }
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .toast-pop-enter-from,
+    .toast-pop-leave-to,
+    .monograph-fade-enter-from,
+    .monograph-fade-leave-to,
+    .pane-glide-enter-from,
+    .pane-glide-leave-to,
+    .card-choreo-enter-from,
+    .card-choreo-leave-to {
+      transform: none;
+    }
+    .collapse-grid {
+      transition-duration: 0.08s;
+    }
+  }
+
+  /* Bento 响应式容器查询与数据大盘动效体系 (per size-aware-styling, physics-based-easing, dynamic-sibling-animations, motion) */
+  .bento-container {
+    container-type: inline-size;
+  }
+
+  .bento-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1rem;
+  }
+
+  @container (min-width: 780px) {
+    .bento-kpi-grid {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+  }
+
+  .bento-split-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1rem;
+  }
+
+  .bento-col-7,
+  .bento-col-5,
+  .bento-col-6 {
+    min-width: 0;
+  }
+
+  @container (min-width: 820px) {
+    .bento-split-grid {
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+    }
+    .bento-col-7 {
+      grid-column: span 7 / span 7;
+    }
+    .bento-col-5 {
+      grid-column: span 5 / span 5;
+    }
+    .bento-col-6 {
+      grid-column: span 6 / span 6;
+    }
+  }
+
+  .bento-card {
+    position: relative;
+    background-color: var(--paper-elevated);
+    border: 1px solid var(--border-subtle);
+    border-radius: 1rem;
+    box-shadow: var(--shadow-card);
+    transition:
+      border-color 0.2s ease,
+      background-color 0.2s ease,
+      box-shadow 0.24s var(--ease-smooth);
+  }
+
+  .bento-card::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    opacity: 0;
+    background: radial-gradient(500px circle at 20% 0%, color-mix(in srgb, var(--accent-warm) 6%, transparent), transparent 60%);
+    transition: opacity 0.28s ease;
+  }
+
+  .bento-card:hover {
+    border-color: var(--border-divider);
+  }
+
+  .bento-card:hover::after {
+    opacity: 1;
   }
 
   @media (prefers-reduced-motion: no-preference) {
-    transform: translateY(0) scale(1);
+    .bento-card-interactive {
+      transition:
+        transform 0.38s var(--ease-spring),
+        border-color 0.2s ease,
+        box-shadow 0.26s var(--ease-smooth);
+    }
+    @supports (transition-timing-function: linear(0, 1)) {
+      .bento-card-interactive {
+        transition-timing-function: var(--ease-spring-physics), ease, var(--ease-smooth);
+      }
+    }
+    .bento-card-interactive:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 8px 24px -8px rgba(25, 23, 22, 0.12), 0 2px 6px rgba(25, 23, 22, 0.05);
+    }
+  }
 
-    @starting-style {
+  @media (prefers-reduced-motion: no-preference) {
+    .stagger-grid > * {
+      --stagger-step: 45ms;
+      animation: bento-enter 0.42s var(--ease-smooth) both;
+    }
+
+    @supports (animation-delay: calc(sibling-index() * 0.1s)) {
+      .stagger-grid > * {
+        animation-delay: calc((sibling-index() - 1) * var(--stagger-step));
+      }
+    }
+
+    @supports not (animation-delay: calc(sibling-index() * 0.1s)) {
+      .stagger-grid > *:nth-child(1) { animation-delay: 0ms; }
+      .stagger-grid > *:nth-child(2) { animation-delay: 45ms; }
+      .stagger-grid > *:nth-child(3) { animation-delay: 90ms; }
+      .stagger-grid > *:nth-child(4) { animation-delay: 135ms; }
+      .stagger-grid > *:nth-child(5) { animation-delay: 180ms; }
+      .stagger-grid > *:nth-child(6) { animation-delay: 225ms; }
+      .stagger-grid > *:nth-child(7) { animation-delay: 270ms; }
+      .stagger-grid > *:nth-child(8) { animation-delay: 315ms; }
+      .stagger-grid > *:nth-child(9) { animation-delay: 360ms; }
+      .stagger-grid > *:nth-child(10) { animation-delay: 405ms; }
+      .stagger-grid > *:nth-child(11) { animation-delay: 450ms; }
+      .stagger-grid > *:nth-child(12) { animation-delay: 495ms; }
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .stagger-grid > * {
+      animation: none;
+    }
+    .bento-card-interactive:hover {
+      transform: none;
+    }
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .chart-bar-anim {
+      transform-box: fill-box;
+      transform-origin: bottom center;
+      animation: bar-grow-y 0.48s var(--ease-smooth) both;
+    }
+    .chart-line-anim {
+      stroke-dasharray: 1000;
+      animation: path-reveal 0.8s var(--ease-smooth) both;
+    }
+  }
+
+  /* macOS 标题栏拖拽区域 */
+  .tauri-drag {
+    -webkit-app-region: drag;
+  }
+
+  .tauri-no-drag,
+  .tauri-drag button,
+  .tauri-drag input,
+  .tauri-drag textarea,
+  .tauri-drag a,
+  .tauri-drag select,
+  .tauri-drag [role="button"] {
+    -webkit-app-region: no-drag;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .animate-spin,
+    .animate-pulse {
+      animation-duration: 6s;
+    }
+  }
+
+  /* Atelier 悬浮选单动效与视口自适应定位 (per viewport-aware-dropdowns) */
+  .atelier-popover {
+    padding: 0;
+    color: var(--ink-primary);
+    background: var(--paper-elevated);
+    border: 1px solid var(--border-divider);
+    border-radius: 1rem;
+    box-shadow:
+      0 12px 32px -8px rgba(25, 23, 22, 0.16),
+      0 2px 6px rgba(25, 23, 22, 0.06);
+    opacity: 0;
+    transition-property: opacity, transform, display, overlay;
+    transition-duration: 160ms;
+    transition-timing-function: var(--ease-smooth);
+    transition-behavior: allow-discrete;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .atelier-popover {
       transform: translateY(-4px) scale(0.98);
     }
   }
-}
 
-@supports (position-area: block-end) {
-  .atelier-popover.anchored-popover {
-    inset: auto;
-    margin: 6px 0 0 0;
-    position-area: block-end span-inline-end;
-    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
-  }
-  .atelier-popover.anchored-popover-end {
-    inset: auto;
-    margin: 6px 0 0 0;
-    position-area: block-end span-inline-start;
-    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
-  }
-}
+  .atelier-popover:is(:popover-open, .\:popover-open) {
+    opacity: 1;
 
-@supports not (position-area: block-end) {
-  .atelier-popover.anchored-popover,
-  .atelier-popover.anchored-popover-end {
+    @starting-style {
+      opacity: 0;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      transform: translateY(0) scale(1);
+
+      @starting-style {
+        transform: translateY(-4px) scale(0.98);
+      }
+    }
+  }
+
+  @supports (position-area: block-end) {
+    .atelier-popover.anchored-popover {
+      inset: auto;
+      margin: 6px 0 0 0;
+      position-area: block-end span-inline-end;
+      position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+    }
+    .atelier-popover.anchored-popover-end {
+      inset: auto;
+      margin: 6px 0 0 0;
+      position-area: block-end span-inline-start;
+      position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+    }
+  }
+
+  @supports not (position-area: block-end) {
+    .atelier-popover.anchored-popover,
+    .atelier-popover.anchored-popover-end {
+      position: fixed;
+      inset: auto;
+      margin: 0;
+    }
+  }
+
+  .atelier-popover.manual-anchored-popover {
     position: fixed;
     inset: auto;
     margin: 0;
   }
-}
 
-.atelier-popover.manual-anchored-popover {
-  position: fixed;
-  inset: auto;
-  margin: 0;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .atelier-popover {
-    transition-duration: 0.08s;
-  }
-  .atelier-popover,
-  .atelier-popover:is(:popover-open, .\:popover-open) {
-    transform: none;
+  @media (prefers-reduced-motion: reduce) {
+    .atelier-popover {
+      transition-duration: 0.08s;
+    }
+    .atelier-popover,
+    .atelier-popover:is(:popover-open, .\:popover-open) {
+      transform: none;
+    }
   }
 }

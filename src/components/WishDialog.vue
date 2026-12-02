@@ -124,7 +124,7 @@ async function submit() {
     ref="dialogRef"
     closedby="any"
     aria-labelledby="wish-dialog-title"
-    class="w-[500px] rounded-2xl bg-[var(--paper-elevated)] border border-[var(--border-subtle)] shadow-xl overflow-hidden"
+    class="w-[500px] rounded-2xl bg-[var(--paper-elevated)] border border-[var(--border-divider)] shadow-xl overflow-hidden"
     @cancel="handleCancel"
     @close="appStore.wishModal = { open: false, editing: null }"
   >
@@ -213,7 +213,7 @@ async function submit() {
             v-model="noteInput"
             rows="3"
             placeholder="为什么想实现它…"
-            class="px-3 py-2 rounded-lg bg-[var(--paper-subtle)] border border-[var(--border-subtle)] text-[12.5px] text-[var(--ink-primary)]"
+            class="px-3 py-2 rounded-lg bg-[var(--paper-subtle)] border border-[var(--border-subtle)] text-[12.5px] text-[var(--ink-primary)] resize-none leading-relaxed"
           />
         </label>
 

@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { onBeforeUnmount, ref, watch } from 'vue'
 import { appStore } from '../stores/appStore'
-import { closeDialogAnimated } from '../utils/format'
+import { attachDialogLightDismiss, closeDialogAnimated } from '../utils/format'
 
 const dialogRef = ref<HTMLDialogElement | null>(null)
 const isRunning = ref(false)
+let cleanupLightDismiss: (() => void) | null = null
 
 watch(
   () => appStore.confirmRequest,
@@ -13,14 +14,24 @@ watch(
     if (!dlg) return
     if (req) {
       if (!dlg.open) dlg.showModal()
+      cleanupLightDismiss?.()
+      cleanupLightDismiss = attachDialogLightDismiss(dlg, cancel)
     } else if (dlg.open) {
+      cleanupLightDismiss?.()
+      cleanupLightDismiss = null
       void closeDialogAnimated(dlg)
     }
   },
 )
 
+onBeforeUnmount(() => {
+  cleanupLightDismiss?.()
+})
+
 function cancel() {
   if (isRunning.value) return
+  cleanupLightDismiss?.()
+  cleanupLightDismiss = null
   const dlg = dialogRef.value
   if (dlg?.open) {
     void closeDialogAnimated(dlg).then(() => {
@@ -52,8 +63,9 @@ async function confirmAction() {
 <template>
   <dialog
     ref="dialogRef"
+    closedby="any"
     aria-labelledby="confirm-dialog-title"
-    class="w-[380px] rounded-2xl bg-[var(--paper-elevated)] border border-[var(--border-subtle)] shadow-2xl overflow-hidden"
+    class="w-[380px] rounded-2xl bg-[var(--paper-elevated)] border border-[var(--border-divider)] shadow-2xl overflow-hidden"
     @cancel="handleCancel"
     @close="appStore.confirmRequest = null"
   >

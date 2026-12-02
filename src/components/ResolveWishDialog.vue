@@ -113,7 +113,7 @@ async function submit() {
     ref="dialogRef"
     closedby="any"
     aria-labelledby="resolve-wish-title"
-    class="w-[500px] rounded-2xl bg-[var(--paper-elevated)] border border-[var(--border-subtle)] shadow-xl overflow-hidden"
+    class="w-[500px] rounded-2xl bg-[var(--paper-elevated)] border border-[var(--border-divider)] shadow-xl overflow-hidden"
     @cancel="handleCancel"
     @close="appStore.resolveWishTarget = null"
   >
@@ -204,7 +204,7 @@ async function submit() {
           v-model="entryContent"
           rows="3"
           placeholder="记录这一刻的心境…"
-          class="px-3 py-2 rounded-lg bg-[var(--paper-subtle)] border border-[var(--border-subtle)] text-[13px]"
+          class="px-3 py-2 rounded-lg bg-[var(--paper-subtle)] border border-[var(--border-subtle)] text-[13px] resize-none leading-relaxed"
         />
 
         <p v-if="errorMsg" class="text-[12px] text-[var(--accent-warm)] bg-[var(--accent-warm-soft)] px-3 py-2 rounded-lg">

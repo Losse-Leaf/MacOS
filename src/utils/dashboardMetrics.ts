@@ -411,6 +411,45 @@ export function computeSavingsRate(income: number, expense: number): number | nu
   return Math.round(((income - expense) / income) * 100)
 }
 
+export interface SavingsInsight {
+  rate: number | null
+  ringPct: number
+  ringLabel: string
+  deficitCents: number
+  tone: 'moss' | 'warm' | 'muted'
+}
+
+export function buildSavingsInsight(income: number, expense: number): SavingsInsight {
+  const safeIncome = Math.max(0, income)
+  const safeExpense = Math.max(0, expense)
+  if (safeIncome <= 0) {
+    return {
+      rate: null,
+      ringPct: 0,
+      ringLabel: '—',
+      deficitCents: safeExpense,
+      tone: 'muted',
+    }
+  }
+  if (safeExpense > safeIncome) {
+    return {
+      rate: computeSavingsRate(safeIncome, safeExpense),
+      ringPct: 100,
+      ringLabel: '超支',
+      deficitCents: safeExpense - safeIncome,
+      tone: 'warm',
+    }
+  }
+  const rate = Math.max(0, Math.min(100, Math.round(((safeIncome - safeExpense) / safeIncome) * 100)))
+  return {
+    rate,
+    ringPct: rate,
+    ringLabel: `${rate}%`,
+    deficitCents: 0,
+    tone: 'moss',
+  }
+}
+
 export interface TargetDaysDelta {
   days: number
   label: string

@@ -38,8 +38,8 @@ import {
   buildForeignBreakdown,
   buildMonthlyTrend,
   buildPaymentBreakdown,
+  buildSavingsInsight,
   computeMoMDelta,
-  computeSavingsRate,
 } from '../utils/dashboardMetrics'
 import {
   categoryColorVar,
@@ -117,8 +117,8 @@ const prevMonthPoint = computed(() => monthlyTrend.value[monthlyTrend.value.leng
 const momExpenseDelta = computed(() =>
   computeMoMDelta(appStore.transactionSummary.total_expense, prevMonthPoint.value?.expense ?? 0),
 )
-const savingsRate = computed(() =>
-  computeSavingsRate(appStore.transactionSummary.total_income, appStore.transactionSummary.total_expense),
+const savingsInsight = computed(() =>
+  buildSavingsInsight(appStore.transactionSummary.total_income, appStore.transactionSummary.total_expense),
 )
 
 const animatedExpense = useAnimatedNumber(() => appStore.transactionSummary.total_expense)
@@ -477,7 +477,8 @@ onBeforeUnmount(() => window.removeEventListener('looseleaf-focus-filter', handl
             </div>
           </div>
 
-          <div class="grid grid-cols-1 md:grid-cols-3 gap-3.5 stagger-grid">
+          <div class="flex flex-col">
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-3.5 stagger-grid">
             <!-- 支出卡片 -->
             <article class="bento-card p-4.5 flex flex-col justify-between gap-2">
               <div class="flex items-center justify-between gap-2">
@@ -538,8 +539,16 @@ onBeforeUnmount(() => window.removeEventListener('looseleaf-focus-filter', handl
                 >
                   {{ formatYuan(animatedBalance) }}
                 </div>
-                <div class="text-[11px] text-[var(--ink-muted)] font-mono-tabular">
-                  储蓄率 {{ savingsRate !== null ? `${savingsRate}%` : '暂无收入基准' }}
+                <div class="text-[11px] text-[var(--ink-muted)] font-mono-tabular truncate">
+                  <template v-if="savingsInsight.tone === 'moss'">
+                    储蓄率 {{ savingsInsight.rate }}%
+                  </template>
+                  <template v-else-if="savingsInsight.tone === 'warm'">
+                    支出超收入 {{ formatYuan(savingsInsight.deficitCents) }}
+                  </template>
+                  <template v-else>
+                    {{ savingsInsight.deficitCents > 0 ? '暂无收入基准' : '暂无收支记录' }}
+                  </template>
                 </div>
               </div>
 
@@ -551,23 +560,27 @@ onBeforeUnmount(() => window.removeEventListener('looseleaf-focus-filter', handl
                     cy="28"
                     r="22"
                     fill="none"
-                    :stroke="(savingsRate ?? 0) >= 0 ? 'var(--accent-moss)' : 'var(--accent-warm)'"
+                    :stroke="savingsInsight.tone === 'warm' ? 'var(--accent-warm)' : 'var(--accent-moss)'"
+                    :stroke-opacity="savingsInsight.tone === 'warm' ? 0.32 : 1"
                     stroke-width="5"
                     stroke-linecap="round"
-                    :stroke-dasharray="`${Math.max(0, Math.min(100, savingsRate ?? 0)) * 1.382} 138.2`"
+                    :stroke-dasharray="`${savingsInsight.ringPct * 1.382} 138.2`"
                     class="transition-[stroke-dasharray] duration-500"
                   />
                 </svg>
-                <span class="absolute font-mono-tabular text-[10.5px] font-semibold text-[var(--ink-primary)]">
-                  {{ savingsRate !== null ? `${savingsRate}%` : '—' }}
+                <span
+                  class="absolute font-mono-tabular text-[10.5px] font-semibold"
+                  :class="savingsInsight.tone === 'warm' ? 'text-[var(--accent-warm)]' : 'text-[var(--ink-primary)]'"
+                >
+                  {{ savingsInsight.ringLabel }}
                 </span>
               </div>
             </article>
           </div>
 
-          <!-- 平滑折叠可视化双图大盘 + 支付渠道光谱条 -->
-          <div class="collapse-grid" :data-open="showCockpit">
-            <div class="collapse-grid-inner flex flex-col gap-3.5">
+            <!-- 平滑折叠可视化双图大盘 + 支付渠道光谱条 -->
+            <div class="collapse-grid" :data-open="showCockpit">
+              <div class="collapse-grid-inner flex flex-col gap-3.5 pt-3.5">
               <div class="bento-split-grid">
                 <div class="bento-col-7">
                   <CashflowTrendChart
@@ -625,6 +638,7 @@ onBeforeUnmount(() => window.removeEventListener('looseleaf-focus-filter', handl
                 </div>
               </article>
             </div>
+          </div>
           </div>
         </section>
 
@@ -901,7 +915,7 @@ onBeforeUnmount(() => window.removeEventListener('looseleaf-focus-filter', handl
           <div
             v-else
             key="table"
-            class="bento-card overflow-x-auto"
+            class="bento-card overflow-x-auto focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-warm)]/35"
             role="region"
             aria-label="收支明细表"
             tabindex="0"

@@ -107,30 +107,50 @@ onBeforeUnmount(() => window.removeEventListener('looseleaf-focus-filter', handl
           </span>
         </div>
 
-        <div class="flex flex-wrap items-center gap-1.5 pt-0.5">
-          <button
-            v-for="k in (['all', 'item', 'travel', 'milestone'] as const)"
-            :key="k"
-            type="button"
-            class="chip-btn"
-            :class="kindFilter === k ? 'chip-active' : 'chip-idle'"
-            @click="kindFilter = k"
+        <div class="flex flex-wrap items-center gap-2 pt-0.5">
+          <div
+            role="group"
+            aria-label="心愿维度筛选"
+            class="inline-flex items-center p-0.5 rounded-xl bg-[var(--paper-subtle)] border border-[var(--border-subtle)]"
           >
-            {{ k === 'all' ? '全部维度' : kindLabel(k) }}
-          </button>
+            <button
+              v-for="k in (['all', 'item', 'travel', 'milestone'] as const)"
+              :key="k"
+              type="button"
+              :aria-pressed="kindFilter === k"
+              class="px-2.5 py-1 rounded-[9px] text-[12px] transition-all cursor-pointer"
+              :class="
+                kindFilter === k
+                  ? 'bg-[var(--paper-elevated)] text-[var(--ink-primary)] font-medium shadow-xs'
+                  : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+              "
+              @click="kindFilter = k"
+            >
+              {{ k === 'all' ? '全部维度' : kindLabel(k) }}
+            </button>
+          </div>
 
-          <span class="w-px h-3.5 bg-[var(--border-subtle)] mx-1" />
-
-          <button
-            v-for="s in (['all', 'wanting', 'fulfilled'] as const)"
-            :key="s"
-            type="button"
-            class="chip-btn"
-            :class="statusFilter === s ? 'chip-active' : 'chip-idle'"
-            @click="statusFilter = s"
+          <div
+            role="group"
+            aria-label="心愿状态筛选"
+            class="inline-flex items-center p-0.5 rounded-xl bg-[var(--paper-subtle)] border border-[var(--border-subtle)]"
           >
-            {{ s === 'all' ? '全部状态' : s === 'wanting' ? '心愿中' : '已归档' }}
-          </button>
+            <button
+              v-for="s in (['all', 'wanting', 'fulfilled'] as const)"
+              :key="s"
+              type="button"
+              :aria-pressed="statusFilter === s"
+              class="px-2.5 py-1 rounded-[9px] text-[12px] transition-all cursor-pointer"
+              :class="
+                statusFilter === s
+                  ? 'bg-[var(--paper-elevated)] text-[var(--ink-primary)] font-medium shadow-xs'
+                  : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+              "
+              @click="statusFilter = s"
+            >
+              {{ s === 'all' ? '全部状态' : s === 'wanting' ? '心愿中' : '已归档' }}
+            </button>
+          </div>
         </div>
       </div>
 
@@ -293,11 +313,40 @@ onBeforeUnmount(() => window.removeEventListener('looseleaf-focus-filter', handl
 
       <div
         v-if="filteredWishes.length === 0"
-        class="py-16 flex flex-col items-center justify-center gap-2.5 text-[var(--ink-muted)]"
+        class="py-20 flex flex-col items-center justify-center gap-3 text-[var(--ink-muted)]"
       >
         <Sparkles class="w-8 h-8 opacity-45" />
-        <div class="font-serif-editorial text-[16px] text-[var(--ink-primary)]">心愿图鉴暂时为空</div>
-        <p class="text-[12.5px]">种下一个想买的好物、想去的旅途或人生里程碑吧。</p>
+        <div class="font-serif-editorial text-[16px] text-[var(--ink-primary)]">
+          {{ appStore.wishes.length === 0 ? '心愿图鉴暂时为空' : '没有匹配的心愿' }}
+        </div>
+        <p class="text-[12.5px]">
+          {{
+            appStore.wishes.length === 0
+              ? '种下一个想买的好物、想去的旅途或人生里程碑吧。'
+              : '可尝试放宽维度或状态筛选条件。'
+          }}
+        </p>
+        <button
+          v-if="appStore.wishes.length === 0"
+          type="button"
+          class="mt-1 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[var(--accent-warm)] text-white text-[12.5px] font-medium hover:opacity-92 transition-opacity cursor-pointer"
+          @click="appStore.wishModal = { open: true, editing: null }"
+        >
+          <Plus class="w-3.5 h-3.5" />
+          <span>许下第一个心愿</span>
+        </button>
+        <button
+          v-else
+          type="button"
+          class="mt-1 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[var(--paper-subtle)] hover:bg-[var(--paper-elevated)] border border-[var(--border-subtle)] text-[12px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition-colors cursor-pointer"
+          @click="
+            kindFilter = 'all';
+            statusFilter = 'all';
+            appStore.searchQuery = '';
+          "
+        >
+          <span>重置筛选</span>
+        </button>
       </div>
 
       <TransitionGroup
@@ -417,16 +466,3 @@ onBeforeUnmount(() => window.removeEventListener('looseleaf-focus-filter', handl
     </div>
   </div>
 </template>
-
-<style scoped>
-@reference "../styles/main.css";
-.chip-btn {
-  @apply px-2.5 py-1 rounded-full text-[12px] border transition-colors cursor-pointer;
-}
-.chip-idle {
-  @apply bg-[var(--paper-subtle)] border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)];
-}
-.chip-active {
-  @apply bg-[var(--ink-primary)] border-transparent text-[var(--paper)] font-medium;
-}
-</style>

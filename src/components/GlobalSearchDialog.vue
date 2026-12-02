@@ -273,7 +273,7 @@ function confirmSelection() {
     ref="dialogRef"
     closedby="any"
     aria-labelledby="global-search-title"
-    class="w-[620px] rounded-2xl bg-[var(--paper-elevated)] border border-[var(--border-subtle)] shadow-2xl overflow-hidden"
+    class="w-[620px] rounded-2xl bg-[var(--paper-elevated)] border border-[var(--border-divider)] shadow-2xl overflow-hidden"
     @cancel="handleCancel"
     @close="appStore.showGlobalSearch = false"
   >
@@ -286,7 +286,7 @@ function confirmSelection() {
           autofocus
           placeholder="全局搜索散页、账目、心愿或输入快捷指令… (⌘K)"
           aria-labelledby="global-search-title"
-          class="flex-1 bg-transparent text-[14px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
+          class="flex-1 bg-transparent text-[14px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none focus-visible:shadow-none focus-visible:border-transparent focus-visible:outline-none"
           @keydown.down.prevent="moveSelection(1)"
           @keydown.up.prevent="moveSelection(-1)"
           @keydown.enter.prevent="confirmSelection"

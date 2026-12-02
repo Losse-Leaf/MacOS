@@ -89,7 +89,7 @@ onMounted(() => {
           散页 · Loose-Leaf
         </h1>
         <p class="text-[13px] text-[var(--ink-secondary)]">
-          Atelier 桌面编辑室 · 散页、画廊、账本与心愿
+          Atelier 桌面编辑室 · 数据大盘、散页、账本与心愿
         </p>
       </div>
 
@@ -237,7 +237,7 @@ onMounted(() => {
               <button
                 type="submit"
                 :disabled="!manualCode.trim() || appStore.isConfirmingCode"
-                class="px-3 py-1.5 rounded-lg bg-[var(--ink-primary)] text-[var(--paper)] text-[12px] font-medium flex items-center gap-1 disabled:opacity-40 cursor-pointer"
+                class="px-3 py-1.5 rounded-lg bg-[var(--accent-warm)] text-white text-[12px] font-medium flex items-center gap-1 hover:opacity-92 transition-opacity disabled:opacity-40 cursor-pointer"
               >
                 <Check class="w-3.5 h-3.5" />
                 <span>确认</span>

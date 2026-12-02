@@ -233,8 +233,9 @@ async function submitNewPlan() {
         </button>
       </div>
 
-      <!-- 4 联可视化还款 Cockpit -->
-      <section class="bento-kpi-grid stagger-grid" aria-label="分期概览指标">
+      <!-- 4 联可视化还款 Cockpit + 平滑折叠创建表单（包裹同一 flex-col，避免闭合时产生双倍 gap） -->
+      <div class="flex flex-col">
+        <section class="bento-kpi-grid stagger-grid" aria-label="分期概览指标">
         <!-- Card 1: 总体结清进度环 -->
         <article class="bento-card p-4 flex items-center justify-between gap-3">
           <div class="min-w-0">
@@ -326,9 +327,9 @@ async function submitNewPlan() {
         </article>
       </section>
 
-      <!-- 平滑折叠创建表单 -->
-      <div class="collapse-grid" :data-open="showCreateForm">
-        <div class="collapse-grid-inner">
+        <!-- 平滑折叠创建表单 -->
+        <div class="collapse-grid" :data-open="showCreateForm">
+          <div class="collapse-grid-inner pt-4">
           <form
             class="p-4 rounded-2xl bg-[var(--paper-elevated)] border border-[var(--border-divider)] flex flex-col gap-3"
             @submit.prevent="submitNewPlan"
@@ -415,7 +416,7 @@ async function submitNewPlan() {
                 <button
                   type="submit"
                   :disabled="isCreating"
-                  class="flex-1 h-8 px-3 rounded-xl bg-[var(--ink-primary)] text-[var(--paper)] text-[12.5px] font-medium cursor-pointer"
+                  class="flex-1 h-8 px-3 rounded-xl bg-[var(--accent-warm)] text-white text-[12.5px] font-medium hover:opacity-92 transition-opacity cursor-pointer disabled:opacity-50"
                 >
                   {{ isCreating ? '创建中…' : '创建' }}
                 </button>
@@ -423,6 +424,7 @@ async function submitNewPlan() {
             </div>
           </form>
         </div>
+      </div>
       </div>
 
       <div

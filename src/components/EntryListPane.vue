@@ -138,17 +138,22 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
-      <!-- 胶囊切换栏 -->
-      <div class="flex items-center gap-1 overflow-x-auto">
+      <!-- 统一分段胶囊切换栏 -->
+      <div
+        role="group"
+        aria-label="手记视图筛选"
+        class="inline-flex items-center p-0.5 rounded-xl bg-[var(--paper-subtle)] border border-[var(--border-subtle)] w-fit max-w-full overflow-x-auto"
+      >
         <button
           v-for="tab in filterTabs"
           :key="tab.id"
           type="button"
-          class="px-2.5 py-1 rounded-lg text-[12px] transition-colors cursor-pointer whitespace-nowrap"
+          class="h-7 px-2.5 rounded-[9px] text-[12px] transition-all duration-150 cursor-pointer whitespace-nowrap"
+          :aria-pressed="appStore.journalFilter === tab.id"
           :class="
             appStore.journalFilter === tab.id
-              ? 'bg-[var(--paper-subtle)] text-[var(--ink-primary)] font-semibold'
-              : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'
+              ? 'bg-[var(--paper-elevated)] text-[var(--ink-primary)] font-semibold shadow-xs'
+              : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
           "
           @click="selectSpace('journal', { journalFilter: tab.id })"
         >
@@ -165,7 +170,7 @@ onBeforeUnmount(() => {
           type="search"
           placeholder="筛选当前列表… (⌘F)"
           aria-label="筛选散页"
-          class="w-full pl-8 pr-7 py-1.5 rounded-lg bg-[var(--paper-subtle)]/80 border border-transparent focus:border-[var(--border-divider)] focus:bg-[var(--paper-elevated)] text-[12px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition-colors"
+          class="w-full h-8 pl-8 pr-7 rounded-xl bg-[var(--paper-subtle)]/80 border border-transparent focus:border-[var(--border-divider)] focus:bg-[var(--paper-elevated)] text-[12px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] transition-colors"
           @input="onSearchInput(($event.target as HTMLInputElement).value)"
         />
         <button

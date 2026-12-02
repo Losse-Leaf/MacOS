@@ -12,6 +12,16 @@ let cleanupLightDismiss: (() => void) | null = null
 
 const attachments = computed(() => appStore.lightboxState?.attachments ?? [])
 const currentAttachment = computed(() => attachments.value[currentIndex.value] ?? null)
+const metaText = computed(() => {
+  const att = currentAttachment.value
+  if (!att) return ''
+  const parts: string[] = []
+  if (att.width && att.height) parts.push(`${att.width}×${att.height}`)
+  if (att.size && att.size > 0) {
+    parts.push(att.size >= 1024 * 1024 ? `${(att.size / (1024 * 1024)).toFixed(1)} MB` : `${Math.round(att.size / 1024)} KB`)
+  }
+  return parts.join(' · ')
+})
 
 watch(
   () => appStore.lightboxState,
@@ -73,15 +83,19 @@ function next() {
     @close="appStore.lightboxState = null"
     @keydown.left.prevent="prev"
     @keydown.right.prevent="next"
+    @keydown.space.prevent="zoomed = !zoomed"
   >
     <div class="h-full flex flex-col">
       <div class="h-12 shrink-0 px-4 border-b border-white/10 flex items-center justify-between gap-3">
-        <span id="lightbox-filename" class="text-[12.5px] font-mono-tabular text-white/80 truncate">
-          {{ currentAttachment?.original_filename || '暗房原图' }}
-          <span v-if="attachments.length > 1" class="text-white/45 ml-2">
+        <div id="lightbox-filename" class="flex items-center gap-2 text-[12.5px] font-mono-tabular text-white/80 min-w-0">
+          <span class="truncate">{{ currentAttachment?.original_filename || '暗房原图' }}</span>
+          <span v-if="metaText" class="px-1.5 py-0.5 rounded bg-white/10 text-[10.5px] text-white/65 shrink-0">
+            {{ metaText }}
+          </span>
+          <span v-if="attachments.length > 1" class="text-white/45 shrink-0">
             {{ currentIndex + 1 }} / {{ attachments.length }}
           </span>
-        </span>
+        </div>
 
         <div class="flex items-center gap-1.5">
           <button
@@ -127,14 +141,17 @@ function next() {
         </button>
 
         <div class="h-full w-full overflow-auto paper-scroll p-6 flex">
-          <img
-            v-if="currentAttachment"
-            :src="mediaUrl(currentAttachment.url)"
-            :alt="currentAttachment.original_filename"
-            class="m-auto rounded-lg select-none transition-[width] duration-200"
-            :class="zoomed ? 'w-[175%] max-w-none h-auto cursor-zoom-out' : 'max-w-full max-h-full object-contain cursor-zoom-in'"
-            @click="zoomed = !zoomed"
-          />
+          <Transition name="monograph-fade" mode="out-in">
+            <img
+              v-if="currentAttachment"
+              :key="currentAttachment.id"
+              :src="mediaUrl(currentAttachment.url)"
+              :alt="currentAttachment.original_filename"
+              class="m-auto rounded-lg select-none transition-[width] duration-200"
+              :class="zoomed ? 'w-[175%] max-w-none h-auto cursor-zoom-out' : 'max-w-full max-h-full object-contain cursor-zoom-in'"
+              @click="zoomed = !zoomed"
+            />
+          </Transition>
         </div>
 
         <button

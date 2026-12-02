@@ -10,6 +10,7 @@ import {
   lookupRateToCny,
 } from '../../utils/currency'
 import { formatYuan, parseYuanToCents } from '../../utils/format'
+import CurrencyPicker from '../ui/CurrencyPicker.vue'
 
 const calcCurrency = ref('USD')
 const calcInput = ref('100')
@@ -65,15 +66,12 @@ const updatedLabel = computed(() => {
         aria-label="待换算外币金额"
         class="w-20 px-2.5 py-1 rounded-lg bg-[var(--paper-elevated)] border border-[var(--border-subtle)] font-mono-tabular text-[12.5px] text-[var(--ink-primary)]"
       />
-      <select
+      <CurrencyPicker
         v-model="calcCurrency"
-        aria-label="选择外币"
-        class="px-2 py-1 rounded-lg bg-[var(--paper-elevated)] border border-[var(--border-subtle)] text-[12px] text-[var(--ink-primary)] cursor-pointer"
-      >
-        <option v-for="c in foreignCurrencies" :key="c.code" :value="c.code">
-          {{ c.code }} · {{ c.name }}
-        </option>
-      </select>
+        :currencies="foreignCurrencies"
+        :rates="appStore.exchangeRates"
+        compact
+      />
       <ArrowRightLeft class="w-3.5 h-3.5 text-[var(--ink-muted)] shrink-0" />
       <span class="font-mono-tabular text-[13.5px] font-semibold text-[var(--accent-warm)]">
         {{ formatYuan(calcCnyCents) }}

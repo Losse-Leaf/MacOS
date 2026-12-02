@@ -6,7 +6,8 @@ import { api } from '../services/api'
 import { appStore, refreshAll, showToast } from '../stores/appStore'
 import type { InstallmentPlanDetail, InstallmentPlanSummary } from '../types/api'
 import { buildInstallmentInsights } from '../utils/dashboardMetrics'
-import { compactListDate, formatYuan, parseYuanToCents } from '../utils/format'
+import { categoryColorVar, compactListDate, formatYuan, parseYuanToCents } from '../utils/format'
+import OptionPicker, { type OptionPickerItem } from './ui/OptionPicker.vue'
 
 const expandedPlanId = ref<number | null>(null)
 const detailByPlanId = ref<Record<number, InstallmentPlanDetail>>({})
@@ -48,6 +49,34 @@ const filteredPlans = computed(() => {
     return `${p.title} ${p.channel_name ?? ''} ${p.category_name ?? ''}`.toLowerCase().includes(q)
   })
 })
+
+const feeModeOptions: OptionPickerItem[] = [
+  { value: 'none', label: '免息分期' },
+  { value: 'fixed_per_period', label: '每期固定 (元)' },
+  { value: 'total_fee', label: '总手续费 (元)' },
+]
+
+const channelOptions = computed<OptionPickerItem[]>(() =>
+  appStore.creditChannels.length === 0
+    ? [{ value: '', label: '默认渠道' }]
+    : appStore.creditChannels.map((ch) => ({
+        value: ch.code,
+        label: ch.name,
+        hint: ch.repayment_day ? `每月${ch.repayment_day}日` : undefined,
+      })),
+)
+
+const categoryPickerOptions = computed<OptionPickerItem[]>(() =>
+  appStore.expenseCategories.map((cat) => ({
+    value: cat,
+    label: cat,
+    colorVar: categoryColorVar(cat),
+  })),
+)
+
+function onFeeModeChange(val: string) {
+  newFeeMode.value = (val === 'fixed_per_period' || val === 'total_fee' ? val : 'none')
+}
 
 const insights = computed(() => buildInstallmentInsights(appStore.installmentPlans))
 const animatedRemainingPrincipal = useAnimatedNumber(() => insights.value.remainingPrincipal)
@@ -336,19 +365,16 @@ async function submitNewPlan() {
             </div>
 
             <div class="grid grid-cols-5 gap-3 items-end">
-              <label class="flex flex-col gap-1 text-[12px] text-[var(--ink-secondary)]">
+              <div class="flex flex-col gap-1 text-[12px] text-[var(--ink-secondary)]">
                 <span>信贷渠道</span>
-                <select
+                <OptionPicker
                   v-model="newChannelCode"
-                  class="px-2 py-1.5 rounded-lg bg-[var(--paper-subtle)] border border-[var(--border-subtle)] text-[12px]"
+                  :options="channelOptions"
+                  aria-label="选择信贷渠道"
+                  compact
                   @change="onChannelSelectChange"
-                >
-                  <option v-if="appStore.creditChannels.length === 0" value="">默认渠道</option>
-                  <option v-for="ch in appStore.creditChannels" :key="ch.code" :value="ch.code">
-                    {{ ch.name }}
-                  </option>
-                </select>
-              </label>
+                />
+              </div>
               <label class="flex flex-col gap-1 text-[12px] text-[var(--ink-secondary)]">
                 <span>每月还款日</span>
                 <input
@@ -356,43 +382,40 @@ async function submitNewPlan() {
                   type="number"
                   min="1"
                   max="31"
-                  class="px-2.5 py-1.5 rounded-lg bg-[var(--paper-subtle)] border border-[var(--border-subtle)] font-mono-tabular text-[12.5px]"
+                  class="h-8 px-2.5 rounded-xl bg-[var(--paper-subtle)] border border-[var(--border-subtle)] font-mono-tabular text-[12.5px]"
                 />
               </label>
-              <label class="flex flex-col gap-1 text-[12px] text-[var(--ink-secondary)]">
+              <div class="flex flex-col gap-1 text-[12px] text-[var(--ink-secondary)]">
                 <span>消费类目</span>
-                <select
+                <OptionPicker
                   v-model="newCategoryName"
-                  class="px-2 py-1.5 rounded-lg bg-[var(--paper-subtle)] border border-[var(--border-subtle)] text-[12px]"
-                >
-                  <option v-for="cat in appStore.expenseCategories" :key="cat" :value="cat">
-                    {{ cat }}
-                  </option>
-                </select>
-              </label>
-              <label class="flex flex-col gap-1 text-[12px] text-[var(--ink-secondary)]">
+                  :options="categoryPickerOptions"
+                  aria-label="选择消费类目"
+                  compact
+                />
+              </div>
+              <div class="flex flex-col gap-1 text-[12px] text-[var(--ink-secondary)]">
                 <span>手续费模式</span>
-                <select
-                  v-model="newFeeMode"
-                  class="px-2 py-1.5 rounded-lg bg-[var(--paper-subtle)] border border-[var(--border-subtle)] text-[12px]"
-                >
-                  <option value="none">免息分期</option>
-                  <option value="fixed_per_period">每期固定(元)</option>
-                  <option value="total_fee">总手续费(元)</option>
-                </select>
-              </label>
+                <OptionPicker
+                  :model-value="newFeeMode"
+                  :options="feeModeOptions"
+                  aria-label="选择手续费模式"
+                  compact
+                  @update:model-value="onFeeModeChange"
+                />
+              </div>
               <div class="flex items-center gap-2">
                 <input
                   v-if="newFeeMode !== 'none'"
                   v-model="newFeeText"
                   type="text"
                   placeholder="手续费(元)"
-                  class="w-24 px-2.5 py-1.5 rounded-lg bg-[var(--paper-subtle)] border border-[var(--border-subtle)] font-mono-tabular text-[12px]"
+                  class="w-24 h-8 px-2.5 rounded-xl bg-[var(--paper-subtle)] border border-[var(--border-subtle)] font-mono-tabular text-[12px]"
                 />
                 <button
                   type="submit"
                   :disabled="isCreating"
-                  class="flex-1 py-1.5 px-3 rounded-lg bg-[var(--ink-primary)] text-[var(--paper)] text-[12.5px] font-medium cursor-pointer"
+                  class="flex-1 h-8 px-3 rounded-xl bg-[var(--ink-primary)] text-[var(--paper)] text-[12.5px] font-medium cursor-pointer"
                 >
                   {{ isCreating ? '创建中…' : '创建' }}
                 </button>

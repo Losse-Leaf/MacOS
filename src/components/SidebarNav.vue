@@ -4,9 +4,7 @@ import {
   BookOpen,
   CreditCard,
   ExternalLink,
-  History,
   LayoutDashboard,
-  Lock,
   Monitor,
   Moon,
   PanelLeftClose,
@@ -19,14 +17,11 @@ import {
 import {
   activeInstallmentsCount,
   appStore,
-  dailyEntriesCount,
-  privateEntriesCount,
   selectSpace,
   setThemeMode,
   toggleSidebar,
   triggerPrimaryCreate,
   wantingWishesCount,
-  type JournalFilter,
 } from '../stores/appStore'
 import type { ThemeMode } from '../types/api'
 import { openExternalUrl } from '../services/credentials'
@@ -39,17 +34,23 @@ const todayStamp = computed(() => {
   return `${badge.monthShort} ${String(parts.day).padStart(2, '0')} · ${parts.year}`
 })
 
-const journalSubFilters: {
-  id: JournalFilter
-  label: string
-  icon: typeof BookOpen
-  count: () => number
-}[] = [
-  { id: 'all', label: '全部印记', icon: BookOpen, count: () => appStore.entries.length },
-  { id: 'daily', label: '日常随笔', icon: Sparkles, count: () => dailyEntriesCount.value },
-  { id: 'private', label: '私密归档', icon: Lock, count: () => privateEntriesCount.value },
-  { id: 'on_this_day', label: '往年今日', icon: History, count: () => appStore.onThisDayEntries.length },
-]
+const siteBrandTitle = computed(() => {
+  const raw = (appStore.siteConfig.site_name || '散页').trim()
+  const parts = raw.split(/\s*[·・]\s*/)
+  return {
+    main: parts[0] || raw,
+    sub: parts.slice(1).join(' · '),
+    full: raw,
+  }
+})
+
+const monthlySpendRatioPct = computed(() => {
+  const inc = appStore.transactionSummary.total_income
+  const exp = appStore.transactionSummary.total_expense
+  if (exp <= 0) return 0
+  if (inc <= 0) return 100
+  return Math.min(100, Math.round((exp / inc) * 100))
+})
 
 function cycleTheme() {
   const order: ThemeMode[] = ['system', 'light', 'dark']
@@ -86,12 +87,12 @@ function themeLabel(mode: ThemeMode): string {
     <!-- 刊头与主操作 -->
     <div class="px-1.5 pb-4 flex flex-col gap-3">
       <div class="flex items-start justify-between gap-2">
-        <div class="min-w-0">
+        <div class="min-w-0" :title="siteBrandTitle.full">
           <div class="font-serif-editorial text-[20px] font-semibold tracking-tight text-[var(--ink-primary)] leading-tight truncate">
-            {{ appStore.siteConfig.site_name || '散页' }}
+            {{ siteBrandTitle.main }}
           </div>
-          <div class="font-mono-tabular text-[10px] tracking-[0.14em] text-[var(--ink-muted)] mt-0.5">
-            {{ todayStamp }}
+          <div class="font-mono-tabular text-[10px] tracking-[0.12em] text-[var(--ink-muted)] mt-0.5 truncate">
+            {{ siteBrandTitle.sub || todayStamp }}
           </div>
         </div>
 
@@ -172,36 +173,6 @@ function themeLabel(mode: ThemeMode): string {
           <span v-if="wantingWishesCount > 0" class="space-count">{{ wantingWishesCount }}</span>
         </button>
       </section>
-
-      <!-- 散页快速视图 -->
-      <section class="flex flex-col gap-1 pt-2 border-t border-[var(--border-subtle)]">
-        <div class="px-2.5 pb-1 text-[10.5px] font-semibold tracking-[0.12em] text-[var(--ink-muted)]">
-          手记视图
-        </div>
-
-        <button
-          v-for="item in journalSubFilters"
-          :key="item.id"
-          type="button"
-          class="space-subitem"
-          :class="
-            appStore.activeSpace === 'journal' && appStore.journalFilter === item.id
-              ? 'bg-[var(--paper-elevated)] text-[var(--ink-primary)] font-medium shadow-xs'
-              : 'text-[var(--ink-secondary)] hover:bg-[var(--paper)]/60 hover:text-[var(--ink-primary)]'
-          "
-          @click="selectSpace('journal', { journalFilter: item.id })"
-        >
-          <component
-            :is="item.icon"
-            class="w-3.5 h-3.5 shrink-0"
-            :class="appStore.activeSpace === 'journal' && appStore.journalFilter === item.id ? 'text-[var(--accent-warm)]' : 'text-[var(--ink-muted)]'"
-          />
-          <span class="flex-1 text-left">{{ item.label }}</span>
-          <span v-if="item.count() > 0" class="font-mono-tabular text-[11px] text-[var(--ink-muted)]">
-            {{ item.count() }}
-          </span>
-        </button>
-      </section>
     </nav>
 
     <!-- 独立影像展馆外链 -->
@@ -233,6 +204,13 @@ function themeLabel(mode: ThemeMode): string {
       </div>
       <div class="font-mono-tabular text-[14.5px] font-semibold text-[var(--ink-primary)] mt-0.5">
         {{ formatYuan(appStore.transactionSummary.total_expense) }}
+      </div>
+      <div class="mt-1.5 h-1 w-full rounded-full bg-[var(--paper-elevated)] overflow-hidden">
+        <div
+          class="h-full rounded-full transition-[width] duration-500"
+          :class="appStore.transactionSummary.balance >= 0 ? 'bg-[var(--accent-moss)]' : 'bg-[var(--accent-warm)]'"
+          :style="{ width: `${monthlySpendRatioPct}%` }"
+        />
       </div>
     </button>
 
@@ -311,12 +289,5 @@ function themeLabel(mode: ThemeMode): string {
 }
 .space-count {
   @apply font-mono-tabular text-[11px] text-[var(--ink-muted)];
-}
-.space-subitem {
-  @apply w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-[12.5px] cursor-pointer;
-  transition: background-color 140ms ease, color 140ms ease, transform 140ms var(--ease-smooth);
-}
-.space-subitem:active {
-  transform: scale(0.985);
 }
 </style>

@@ -22,6 +22,7 @@ import {
   toDatetimeLocalValue,
 } from '../utils/format'
 import CurrencyPicker from './ui/CurrencyPicker.vue'
+import OptionPicker from './ui/OptionPicker.vue'
 
 const dialogRef = ref<HTMLDialogElement | null>(null)
 const txType = ref<'expense' | 'income'>('expense')
@@ -51,6 +52,14 @@ const referenceRate = computed(() => lookupRateToCny(currencyCode.value, appStor
 const categoriesForType = computed(() =>
   txType.value === 'income' ? appStore.incomeCategories : appStore.expenseCategories,
 )
+const channelOptions = computed(() => [
+  { value: '', label: '默认渠道' },
+  ...appStore.creditChannels.map((ch) => ({
+    value: ch.code,
+    label: ch.name,
+    hint: ch.repayment_day ? `每月${ch.repayment_day}日` : undefined,
+  })),
+])
 const hasMissingSelectedCategory = computed(() => {
   const cat = category.value.trim()
   return Boolean(cat) && !categoriesForType.value.includes(cat)
@@ -473,22 +482,32 @@ async function submit() {
           </div>
         </div>
 
-        <div class="grid grid-cols-2 gap-3">
-          <label class="flex flex-col gap-1 text-[12px] text-[var(--ink-secondary)]">
+        <div class="grid grid-cols-2 gap-3 items-start">
+          <div class="flex flex-col gap-1.5 text-[12px] text-[var(--ink-secondary)]">
             <span>支付方式</span>
-            <select
-              v-model="paymentMethod"
-              class="px-2.5 py-2 rounded-lg bg-[var(--paper-subtle)] border border-[var(--border-subtle)] text-[12.5px] text-[var(--ink-primary)]"
-            >
-              <option v-for="pm in appStore.paymentMethods" :key="pm" :value="pm">{{ pm }}</option>
-            </select>
-          </label>
-          <label class="flex flex-col gap-1 text-[12px] text-[var(--ink-secondary)]">
+            <div class="flex flex-wrap gap-1.5">
+              <button
+                v-for="pm in appStore.paymentMethods"
+                :key="pm"
+                type="button"
+                class="px-2.5 py-1 rounded-full text-[11.5px] border transition-colors cursor-pointer"
+                :class="
+                  paymentMethod === pm
+                    ? 'bg-[var(--accent-warm-soft)] border-[var(--accent-warm)]/40 text-[var(--accent-warm)] font-medium'
+                    : 'bg-[var(--paper-subtle)] border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                "
+                @click="paymentMethod = pm"
+              >
+                {{ pm }}
+              </button>
+            </div>
+          </div>
+          <label class="flex flex-col gap-1.5 text-[12px] text-[var(--ink-secondary)]">
             <span>发生时间</span>
             <input
               v-model="occurredLocal"
               type="datetime-local"
-              class="px-2.5 py-2 rounded-lg bg-[var(--paper-subtle)] border border-[var(--border-subtle)] font-mono-tabular text-[12px] text-[var(--ink-primary)]"
+              class="px-2.5 py-2 rounded-xl bg-[var(--paper-subtle)] border border-[var(--border-subtle)] font-mono-tabular text-[12px] text-[var(--ink-primary)]"
             />
           </label>
         </div>
@@ -517,19 +536,16 @@ async function submit() {
           </label>
 
           <div v-if="wantsInstallment" class="grid grid-cols-3 gap-2.5 pt-1">
-            <label class="flex flex-col gap-1 text-[11.5px] text-[var(--ink-secondary)]">
+            <div class="flex flex-col gap-1 text-[11.5px] text-[var(--ink-secondary)]">
               <span>信贷渠道</span>
-              <select
+              <OptionPicker
                 v-model="channelCode"
-                class="px-2 py-1.5 rounded-lg bg-[var(--paper-elevated)] border border-[var(--border-subtle)] text-[12px]"
+                :options="channelOptions"
+                aria-label="选择信贷渠道"
+                compact
                 @change="onChannelChange"
-              >
-                <option value="">默认渠道</option>
-                <option v-for="ch in appStore.creditChannels" :key="ch.code" :value="ch.code">
-                  {{ ch.name }}
-                </option>
-              </select>
-            </label>
+              />
+            </div>
             <label class="flex flex-col gap-1 text-[11.5px] text-[var(--ink-secondary)]">
               <span>分期期数</span>
               <input

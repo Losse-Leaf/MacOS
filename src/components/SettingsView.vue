@@ -5,6 +5,7 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Keyboard,
   Laptop,
   LogOut,
   Monitor,
@@ -136,28 +137,66 @@ function confirmLogout() {
 
     <div class="flex-1 overflow-y-auto paper-scroll px-8 py-7">
       <div class="max-w-[740px] mx-auto flex flex-col gap-6 pb-10">
-        <!-- 外观主题 -->
+        <!-- 外观主题：微缩纸质色板预览卡 -->
         <section class="settings-card">
           <h2 class="settings-title">外观与材质</h2>
-          <div class="grid grid-cols-3 gap-2.5">
+          <div class="grid grid-cols-3 gap-3">
             <button
               v-for="item in [
-                { id: 'system', label: '跟随系统', icon: Monitor },
-                { id: 'light', label: '暖色棉纸', icon: Sun },
-                { id: 'dark', label: '暗房安全灯', icon: Moon },
-              ] as { id: ThemeMode; label: string; icon: typeof Monitor }[]"
+                { id: 'system', label: '跟随系统', desc: '随 macOS 自动切换', icon: Monitor },
+                { id: 'light', label: '暖色棉纸', desc: 'Atelier 日间阅读', icon: Sun },
+                { id: 'dark', label: '暗房安全灯', desc: '沉静夜间暗室', icon: Moon },
+              ] as { id: ThemeMode; label: string; desc: string; icon: typeof Monitor }[]"
               :key="item.id"
               type="button"
-              class="flex items-center justify-center gap-2 py-2.5 rounded-xl border text-[13px] transition-colors cursor-pointer"
+              class="p-2.5 rounded-2xl border text-left transition-all cursor-pointer flex flex-col gap-2"
               :class="
                 appStore.themeMode === item.id
-                  ? 'bg-[var(--accent-warm-soft)] border-[var(--accent-warm)]/45 text-[var(--accent-warm)] font-medium'
-                  : 'bg-[var(--paper-subtle)] border-transparent text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                  ? 'bg-[var(--accent-warm-soft)]/55 border-[var(--accent-warm)]/45 shadow-xs'
+                  : 'bg-[var(--paper-subtle)]/70 border-[var(--border-subtle)] hover:border-[var(--border-divider)]'
               "
               @click="setThemeMode(item.id)"
             >
-              <component :is="item.icon" class="w-4 h-4" />
-              <span>{{ item.label }}</span>
+              <!-- 微缩纸样预览 -->
+              <div
+                class="h-10 w-full rounded-lg border border-black/10 overflow-hidden flex p-1.5 gap-1.5"
+                :style="
+                  item.id === 'light'
+                    ? 'background: #EFECE6'
+                    : item.id === 'dark'
+                      ? 'background: #161513'
+                      : 'background: linear-gradient(125deg, #EFECE6 50%, #161513 50%)'
+                "
+              >
+                <span
+                  class="w-3.5 h-full rounded-sm shrink-0"
+                  :style="item.id === 'dark' ? 'background: #24221F' : 'background: rgba(255,255,255,0.72)'"
+                />
+                <div class="flex-1 flex flex-col justify-center gap-1">
+                  <span
+                    class="h-1.5 w-3/4 rounded-full"
+                    :style="item.id === 'dark' ? 'background: #DD6B4B' : 'background: #A84B28'"
+                  />
+                  <span
+                    class="h-1 w-1/2 rounded-full opacity-55"
+                    :style="item.id === 'dark' ? 'background: #ABA59B' : 'background: #5C5852'"
+                  />
+                </div>
+              </div>
+
+              <div class="flex items-center justify-between gap-1.5">
+                <div class="min-w-0">
+                  <div
+                    class="text-[12.5px] font-medium flex items-center gap-1.5"
+                    :class="appStore.themeMode === item.id ? 'text-[var(--accent-warm)]' : 'text-[var(--ink-primary)]'"
+                  >
+                    <component :is="item.icon" class="w-3.5 h-3.5 shrink-0" />
+                    <span>{{ item.label }}</span>
+                  </div>
+                  <div class="text-[10.5px] text-[var(--ink-muted)] truncate mt-0.5">{{ item.desc }}</div>
+                </div>
+                <Check v-if="appStore.themeMode === item.id" class="w-3.5 h-3.5 text-[var(--accent-warm)] shrink-0" />
+              </div>
             </button>
           </div>
         </section>
@@ -408,6 +447,35 @@ function confirmLogout() {
                 <ExternalLink class="w-3 h-3" />
                 <span>发布页</span>
               </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 键盘快捷键速查 -->
+        <section class="settings-card">
+          <h2 class="settings-title flex items-center gap-2">
+            <Keyboard class="w-4 h-4 text-[var(--accent-moss)]" />
+            <span>桌面快捷键速查</span>
+          </h2>
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[12px]">
+            <div
+              v-for="sc in [
+                { key: '⌘ K', desc: '全库搜索与指令' },
+                { key: '⌘ N', desc: '当前空间快速新建' },
+                { key: '⌘ 1–4', desc: '切换 4 个工作空间' },
+                { key: '⌘ \\', desc: '收起 / 展开侧栏' },
+                { key: '⌘ E', desc: '手记原地编辑' },
+                { key: '⌘ F', desc: '聚焦当前页筛选' },
+                { key: '⌘ R', desc: '立即同步中枢' },
+                { key: '↑ / ↓', desc: '翻阅散页手稿' },
+              ]"
+              :key="sc.key"
+              class="px-3 py-2 rounded-xl bg-[var(--paper-subtle)]/75 border border-[var(--border-subtle)] flex items-center justify-between gap-2"
+            >
+              <span class="text-[var(--ink-secondary)]">{{ sc.desc }}</span>
+              <kbd class="font-mono-tabular text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--paper-elevated)] border border-[var(--border-subtle)] text-[var(--ink-primary)] shrink-0">
+                {{ sc.key }}
+              </kbd>
             </div>
           </div>
         </section>

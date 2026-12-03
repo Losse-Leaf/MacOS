@@ -37,8 +37,10 @@ jobs:
       - name: Typecheck & Build Frontend
         run: npm run build
 
-      - name: Check Rust Crate
-        run: cargo check --manifest-path src-tauri/Cargo.toml
+      - name: Lint & Test Rust Crate
+        run: |
+          cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path src-tauri/Cargo.toml
 
       - name: Build Tauri macOS App Bundle
         run: npm run tauri build -- --bundles app

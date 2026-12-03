@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { Check, RotateCcw, X } from 'lucide-vue-next'
-import { api } from '../services/api'
-import { appStore, refreshAll, refreshMonthlySummary, showToast } from '../stores/appStore'
+import { useModalDialog } from '../composables/useModalDialog'
+import { appStore, saveTransactionOfflineAware, showToast } from '../stores/appStore'
 import {
   ALL_CURRENCIES,
   computeExchangeRate,
@@ -15,8 +15,6 @@ import {
   roundRate6,
 } from '../utils/currency'
 import {
-  attachDialogLightDismiss,
-  closeDialogAnimated,
   datetimeLocalToBeijingISO,
   parseYuanToCents,
   toDatetimeLocalValue,
@@ -42,8 +40,6 @@ const months = ref(12)
 const repaymentDay = ref(10)
 const isSaving = ref(false)
 const errorMsg = ref('')
-
-let cleanupLightDismiss: (() => void) | null = null
 
 const isEditing = computed(() => Boolean(appStore.transactionModal.editing))
 const isInstallmentRepay = computed(() => appStore.transactionModal.editing?.source === 'installment_repay')
@@ -125,12 +121,14 @@ function onChannelChange() {
   }
 }
 
-watch(
+const { closeModal, handleCancel } = useModalDialog(
+  dialogRef,
   () => appStore.transactionModal.open,
-  (open) => {
-    const dlg = dialogRef.value
-    if (!dlg) return
-    if (open) {
+  () => {
+    appStore.transactionModal = { open: false, editing: null }
+  },
+  {
+    onOpen: () => {
       const target = appStore.transactionModal.editing
       if (target) {
         txType.value = target.type === 'income' ? 'income' : 'expense'
@@ -170,32 +168,10 @@ watch(
         repaymentDay.value = appStore.creditChannels[0]?.repayment_day ?? 10
       }
       errorMsg.value = ''
-      if (!dlg.open) dlg.showModal()
-      cleanupLightDismiss?.()
-      cleanupLightDismiss = attachDialogLightDismiss(dlg, closeModal)
-    } else if (dlg.open) {
-      void closeDialogAnimated(dlg)
-    }
+    },
+    canClose: () => !isSaving.value,
   },
 )
-
-onBeforeUnmount(() => cleanupLightDismiss?.())
-
-function closeModal() {
-  const dlg = dialogRef.value
-  if (dlg?.open) {
-    void closeDialogAnimated(dlg).then(() => {
-      appStore.transactionModal = { open: false, editing: null }
-    })
-  } else {
-    appStore.transactionModal = { open: false, editing: null }
-  }
-}
-
-function handleCancel(e: Event) {
-  e.preventDefault()
-  closeModal()
-}
 
 async function submit() {
   if (isSaving.value) return
@@ -253,9 +229,8 @@ async function submit() {
         repayment_day: allowInstallment && wantsInstallment.value ? repaymentDay.value : null,
         client_request_id: crypto.randomUUID(),
       }
-      const created = await api.createTransaction(payload)
-      appStore.transactions = [created, ...appStore.transactions]
-      showToast(`已记入账本：¥ ${(cents / 100).toFixed(2)}`)
+      const res = await saveTransactionOfflineAware({ payload })
+      showToast(res.queued ? `已离线记入账本：¥ ${(cents / 100).toFixed(2)}` : `已记入账本：¥ ${(cents / 100).toFixed(2)}`)
     } else {
       const wasInstallment = Boolean(editing.is_installment)
       const isExpense = txType.value === 'expense'
@@ -267,46 +242,44 @@ async function submit() {
         ((!isExpense || isForeign.value) && wasInstallment) ||
         (isExpense && installmentTouched.value && !wantsInstallment.value && wasInstallment)
 
-      const updated = await api.updateTransaction(editing.id, {
-        amount: isInstallmentRepay.value ? editing.amount : cents,
-        currency: effCurrency,
-        original_amount: isInstallmentRepay.value ? editing.amount : origCents,
-        exchange_rate: isInstallmentRepay.value ? 1.0 : effRate,
-        type: isInstallmentRepay.value ? 'expense' : txType.value,
-        category: effCat,
-        title: effTitle,
-        note: noteInput.value.trim(),
-        payment_method: paymentMethod.value,
-        occurred_at: occurredAt,
-        is_installment: applyInstallment ? true : cancelInstallment ? false : undefined,
-        clear_installment: cancelInstallment || undefined,
-        installment_channel_code: applyInstallment ? channelCode.value || editing.installment_channel_code : null,
-        installment_total_amount: applyInstallment
-          ? cents !== editing.amount
-            ? cents
-            : (editing.installment_total_amount ?? cents)
-          : null,
-        installment_months: applyInstallment ? months.value : null,
-        installment_monthly_pay: applyInstallment
-          ? Math.floor(
-              (cents !== editing.amount ? cents : (editing.installment_total_amount ?? cents)) /
-                Math.max(1, months.value),
-            )
-          : null,
-        installment_remain_months: applyInstallment
-          ? (editing.installment_remain_months ?? months.value)
-          : null,
-        repayment_day: applyInstallment ? repaymentDay.value : null,
+      const res = await saveTransactionOfflineAware({
+        editingId: editing.id,
+        payload: {
+          amount: isInstallmentRepay.value ? editing.amount : cents,
+          currency: effCurrency,
+          original_amount: isInstallmentRepay.value ? editing.amount : origCents,
+          exchange_rate: isInstallmentRepay.value ? 1.0 : effRate,
+          type: isInstallmentRepay.value ? 'expense' : txType.value,
+          category: effCat,
+          title: effTitle,
+          note: noteInput.value.trim(),
+          payment_method: paymentMethod.value,
+          occurred_at: occurredAt,
+          is_installment: applyInstallment ? true : cancelInstallment ? false : undefined,
+          clear_installment: cancelInstallment || undefined,
+          installment_channel_code: applyInstallment ? channelCode.value || editing.installment_channel_code : null,
+          installment_total_amount: applyInstallment
+            ? cents !== editing.amount
+              ? cents
+              : (editing.installment_total_amount ?? cents)
+            : null,
+          installment_months: applyInstallment ? months.value : null,
+          installment_monthly_pay: applyInstallment
+            ? Math.floor(
+                (cents !== editing.amount ? cents : (editing.installment_total_amount ?? cents)) /
+                  Math.max(1, months.value),
+              )
+            : null,
+          installment_remain_months: applyInstallment
+            ? (editing.installment_remain_months ?? months.value)
+            : null,
+          repayment_day: applyInstallment ? repaymentDay.value : null,
+        },
       })
-
-      const idx = appStore.transactions.findIndex((t) => t.id === updated.id)
-      if (idx >= 0) appStore.transactions[idx] = updated
-      showToast('已更新账目')
+      showToast(res.queued ? '已离线更新账目，联网后自动同步' : '已更新账目')
     }
 
     closeModal()
-    await refreshMonthlySummary(appStore.selectedLedgerYear, appStore.selectedLedgerMonth)
-    void refreshAll(true)
   } catch (err) {
     errorMsg.value = err instanceof Error ? err.message : '保存账目失败'
   } finally {

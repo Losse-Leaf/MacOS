@@ -300,8 +300,7 @@
     overflow: hidden;
     overscroll-behavior: contain;
     background-color: rgba(16, 15, 14, 0);
-    backdrop-filter: blur(0px);
-    transition-property: background-color, backdrop-filter, display, overlay;
+    transition-property: background-color, display, overlay;
     transition-duration: 0.2s;
     transition-timing-function: ease-out;
     transition-behavior: allow-discrete;
@@ -324,11 +323,9 @@
 
     &::backdrop {
       background-color: rgba(16, 15, 14, 0.44);
-      backdrop-filter: blur(5px);
 
       @starting-style {
         background-color: rgba(16, 15, 14, 0);
-        backdrop-filter: blur(0px);
       }
     }
   }

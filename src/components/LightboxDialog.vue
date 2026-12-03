@@ -1,14 +1,13 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { ChevronLeft, ChevronRight, ExternalLink, X, ZoomIn, ZoomOut } from 'lucide-vue-next'
+import { useModalDialog } from '../composables/useModalDialog'
 import { openExternalUrl } from '../services/credentials'
 import { appStore, mediaUrl } from '../stores/appStore'
-import { attachDialogLightDismiss, closeDialogAnimated } from '../utils/format'
 
 const dialogRef = ref<HTMLDialogElement | null>(null)
 const currentIndex = ref(0)
 const zoomed = ref(false)
-let cleanupLightDismiss: (() => void) | null = null
 
 const attachments = computed(() => appStore.lightboxState?.attachments ?? [])
 const currentAttachment = computed(() => attachments.value[currentIndex.value] ?? null)
@@ -23,40 +22,21 @@ const metaText = computed(() => {
   return parts.join(' · ')
 })
 
-watch(
-  () => appStore.lightboxState,
-  (state) => {
-    const dlg = dialogRef.value
-    if (!dlg) return
-    if (state) {
-      currentIndex.value = state.index
-      zoomed.value = false
-      if (!dlg.open) dlg.showModal()
-      cleanupLightDismiss?.()
-      cleanupLightDismiss = attachDialogLightDismiss(dlg, closeModal)
-    } else if (dlg.open) {
-      void closeDialogAnimated(dlg)
-    }
+const { closeModal, handleCancel } = useModalDialog(
+  dialogRef,
+  () => Boolean(appStore.lightboxState),
+  () => {
+    appStore.lightboxState = null
+  },
+  {
+    onOpen: () => {
+      if (appStore.lightboxState) {
+        currentIndex.value = appStore.lightboxState.index
+        zoomed.value = false
+      }
+    },
   },
 )
-
-onBeforeUnmount(() => cleanupLightDismiss?.())
-
-function closeModal() {
-  const dlg = dialogRef.value
-  if (dlg?.open) {
-    void closeDialogAnimated(dlg).then(() => {
-      appStore.lightboxState = null
-    })
-  } else {
-    appStore.lightboxState = null
-  }
-}
-
-function handleCancel(e: Event) {
-  e.preventDefault()
-  closeModal()
-}
 
 function prev() {
   const len = attachments.value.length

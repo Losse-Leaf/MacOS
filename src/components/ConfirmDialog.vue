@@ -1,51 +1,21 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue'
-import { appStore } from '../stores/appStore'
-import { attachDialogLightDismiss, closeDialogAnimated } from '../utils/format'
+import { ref } from 'vue'
+import { useModalDialog } from '../composables/useModalDialog'
+import { appStore, showToast } from '../stores/appStore'
 
 const dialogRef = ref<HTMLDialogElement | null>(null)
 const isRunning = ref(false)
-let cleanupLightDismiss: (() => void) | null = null
 
-watch(
-  () => appStore.confirmRequest,
-  (req) => {
-    const dlg = dialogRef.value
-    if (!dlg) return
-    if (req) {
-      if (!dlg.open) dlg.showModal()
-      cleanupLightDismiss?.()
-      cleanupLightDismiss = attachDialogLightDismiss(dlg, cancel)
-    } else if (dlg.open) {
-      cleanupLightDismiss?.()
-      cleanupLightDismiss = null
-      void closeDialogAnimated(dlg)
-    }
+const { closeModal: cancel, handleCancel } = useModalDialog(
+  dialogRef,
+  () => Boolean(appStore.confirmRequest),
+  () => {
+    appStore.confirmRequest = null
+  },
+  {
+    canClose: () => !isRunning.value,
   },
 )
-
-onBeforeUnmount(() => {
-  cleanupLightDismiss?.()
-})
-
-function cancel() {
-  if (isRunning.value) return
-  cleanupLightDismiss?.()
-  cleanupLightDismiss = null
-  const dlg = dialogRef.value
-  if (dlg?.open) {
-    void closeDialogAnimated(dlg).then(() => {
-      appStore.confirmRequest = null
-    })
-  } else {
-    appStore.confirmRequest = null
-  }
-}
-
-function handleCancel(e: Event) {
-  e.preventDefault()
-  cancel()
-}
 
 async function confirmAction() {
   const req = appStore.confirmRequest
@@ -53,7 +23,10 @@ async function confirmAction() {
   isRunning.value = true
   try {
     await req.onConfirm()
+    isRunning.value = false
     cancel()
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : '操作失败，请重试', true)
   } finally {
     isRunning.value = false
   }

@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, Manager, State};
@@ -32,7 +34,10 @@ struct HubConfig {
     pub hub_url: Option<String>,
 }
 
-struct PendingDeepLinks(Mutex<Vec<String>>);
+struct PendingDeepLinks {
+    urls: Mutex<Vec<String>>,
+    ready: AtomicBool,
+}
 
 fn storage_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     let base = app
@@ -53,7 +58,21 @@ fn storage_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 
 fn write_secure_json(path: &PathBuf, content: &[u8]) -> Result<(), String> {
     let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, content).map_err(|e| format!("写入临时凭据文件失败: {e}"))?;
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts
+        .open(&tmp)
+        .map_err(|e| format!("创建临时凭据文件失败: {e}"))?;
+    file.write_all(content)
+        .map_err(|e| format!("写入临时凭据文件失败: {e}"))?;
+    file.sync_all()
+        .map_err(|e| format!("刷新临时凭据文件失败: {e}"))?;
+    drop(file);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -68,9 +87,8 @@ fn write_secure_json(path: &PathBuf, content: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
-fn load_credentials(app: tauri::AppHandle) -> Result<StoredCredentials, String> {
-    let dir = storage_dir(&app)?;
+fn load_credentials_blocking(app: &tauri::AppHandle) -> Result<StoredCredentials, String> {
+    let dir = storage_dir(app)?;
     let creds_path = dir.join("credentials.json");
     let hub_path = dir.join("hub_config.json");
 
@@ -81,18 +99,13 @@ fn load_credentials(app: tauri::AppHandle) -> Result<StoredCredentials, String> 
         StoredCredentials::default()
     };
 
-    if creds.hub_url.as_deref().unwrap_or("").trim().is_empty() {
-        if hub_path.exists() {
-            if let Ok(raw) = fs::read_to_string(&hub_path) {
-                if let Ok(cfg) = serde_json::from_str::<HubConfig>(&raw) {
-                    if let Some(url) = cfg.hub_url {
-                        if !url.trim().is_empty() {
-                            creds.hub_url = Some(url);
-                        }
-                    }
-                }
-            }
-        }
+    if creds.hub_url.as_deref().unwrap_or("").trim().is_empty() && hub_path.exists() {
+        creds.hub_url = fs::read_to_string(&hub_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<HubConfig>(&raw).ok())
+            .and_then(|cfg| cfg.hub_url)
+            .filter(|url| !url.trim().is_empty())
+            .or(creds.hub_url);
     }
 
     if creds.hub_url.as_deref().unwrap_or("").trim().is_empty() {
@@ -103,8 +116,14 @@ fn load_credentials(app: tauri::AppHandle) -> Result<StoredCredentials, String> 
 }
 
 #[tauri::command]
-fn save_credentials(app: tauri::AppHandle, creds: StoredCredentials) -> Result<(), String> {
-    let dir = storage_dir(&app)?;
+async fn load_credentials(app: tauri::AppHandle) -> Result<StoredCredentials, String> {
+    tauri::async_runtime::spawn_blocking(move || load_credentials_blocking(&app))
+        .await
+        .map_err(|e| format!("读取凭据任务异常: {e}"))?
+}
+
+fn save_credentials_blocking(app: &tauri::AppHandle, creds: StoredCredentials) -> Result<(), String> {
+    let dir = storage_dir(app)?;
     let creds_path = dir.join("credentials.json");
     let hub_path = dir.join("hub_config.json");
 
@@ -130,17 +149,28 @@ fn save_credentials(app: tauri::AppHandle, creds: StoredCredentials) -> Result<(
 }
 
 #[tauri::command]
-fn clear_credentials(app: tauri::AppHandle) -> Result<(), String> {
-    let dir = storage_dir(&app)?;
-    let creds_path = dir.join("credentials.json");
-    let empty = StoredCredentials::default();
-    let bytes = serde_json::to_vec_pretty(&empty).map_err(|e| format!("序列化空凭据失败: {e}"))?;
-    write_secure_json(&creds_path, &bytes)?;
-    Ok(())
+async fn save_credentials(app: tauri::AppHandle, creds: StoredCredentials) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || save_credentials_blocking(&app, creds))
+        .await
+        .map_err(|e| format!("保存凭据任务异常: {e}"))?
 }
 
 #[tauri::command]
-fn get_device_hostname() -> String {
+async fn clear_credentials(app: tauri::AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = storage_dir(&app)?;
+        let creds_path = dir.join("credentials.json");
+        let empty = StoredCredentials::default();
+        let bytes =
+            serde_json::to_vec_pretty(&empty).map_err(|e| format!("序列化空凭据失败: {e}"))?;
+        write_secure_json(&creds_path, &bytes)?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("清除凭据任务异常: {e}"))?
+}
+
+fn get_device_hostname_blocking() -> String {
     #[cfg(target_os = "macos")]
     {
         if let Ok(out) = Command::new("scutil").args(["--get", "ComputerName"]).output() {
@@ -164,8 +194,16 @@ fn get_device_hostname() -> String {
 }
 
 #[tauri::command]
+async fn get_device_hostname() -> String {
+    tauri::async_runtime::spawn_blocking(get_device_hostname_blocking)
+        .await
+        .unwrap_or_else(|_| "Mac".to_string())
+}
+
+#[tauri::command]
 fn get_pending_deep_links(state: State<'_, PendingDeepLinks>) -> Vec<String> {
-    let mut guard = state.0.lock().unwrap_or_else(|e| e.into_inner());
+    state.ready.store(true, Ordering::SeqCst);
+    let mut guard = state.urls.lock().unwrap_or_else(|e| e.into_inner());
     let urls = guard.clone();
     guard.clear();
     urls
@@ -239,7 +277,7 @@ STAGING_PATH="${{INSTALL_DIR}}/.${{APP_BASE}}.installing.$$"
 BACKUP_PATH="${{INSTALL_DIR}}/.${{APP_BASE}}.backup.$$"
 
 rm -rf "$STAGING_PATH"
-if ! cp -R "$SOURCE" "$STAGING_PATH"; then
+if ! ditto "$SOURCE" "$STAGING_PATH"; then
     rm -rf "$STAGING_PATH"
     rm -rf "$WORK_DIR"
     exit 1
@@ -369,7 +407,20 @@ fn perform_app_update_blocking(
 
         let zip_path = work_dir.join("update.zip");
         let curl_out = Command::new("curl")
-            .args(["-fsSL", "--retry", "2", "-o"])
+            .args([
+                "-fsSL",
+                "--connect-timeout",
+                "15",
+                "--max-time",
+                "300",
+                "--proto",
+                "=https",
+                "--proto-redir",
+                "=https",
+                "--retry",
+                "2",
+                "-o",
+            ])
             .arg(&zip_path)
             .arg(&download_url)
             .output()
@@ -463,23 +514,35 @@ async fn perform_app_update(
     .await
     .map_err(|e| format!("更新任务异常中断: {e}"))??;
 
-    std::thread::sleep(Duration::from_millis(120));
-    app.exit(0);
+    let app_exit = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(120));
+        app_exit.exit(0);
+    });
     Ok(())
 }
+
+mod desktop_shell;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .manage(PendingDeepLinks(Mutex::new(Vec::new())))
+        .manage(PendingDeepLinks {
+            urls: Mutex::new(Vec::new()),
+            ready: AtomicBool::new(false),
+        })
+        .manage(desktop_shell::DesktopShellState::default())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_deep_link::init())
+        .plugin(desktop_shell::global_shortcut_plugin())
         .setup(|app| {
+            desktop_shell::setup_desktop_shell(app)?;
+
             if let Ok(Some(initial_urls)) = app.deep_link().get_current() {
                 let list: Vec<String> = initial_urls.into_iter().map(|u| u.to_string()).collect();
                 if !list.is_empty() {
                     let state = app.state::<PendingDeepLinks>();
-                    let mut guard = state.0.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut guard = state.urls.lock().unwrap_or_else(|e| e.into_inner());
                     guard.extend(list);
                 }
             }
@@ -490,18 +553,18 @@ pub fn run() {
                 if urls.is_empty() {
                     return;
                 }
-                if let Some(win) = handle.get_webview_window("main") {
-                    let _ = win.set_focus();
-                }
-                if handle.emit("deep-link-url", &urls).is_err() {
-                    let state = handle.state::<PendingDeepLinks>();
-                    let mut guard = state.0.lock().unwrap_or_else(|e| e.into_inner());
+                desktop_shell::summon_main_window(&handle);
+                let state = handle.state::<PendingDeepLinks>();
+                if !state.ready.load(Ordering::SeqCst) || handle.emit("deep-link-url", &urls).is_err()
+                {
+                    let mut guard = state.urls.lock().unwrap_or_else(|e| e.into_inner());
                     guard.extend(urls);
                 }
             });
 
             Ok(())
         })
+        .on_window_event(desktop_shell::handle_window_event)
         .invoke_handler(tauri::generate_handler![
             load_credentials,
             save_credentials,
@@ -509,10 +572,14 @@ pub fn run() {
             get_device_hostname,
             get_pending_deep_links,
             get_app_version,
-            perform_app_update
+            perform_app_update,
+            desktop_shell::get_desktop_prefs,
+            desktop_shell::set_close_to_tray,
+            desktop_shell::set_global_shortcut_enabled
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(desktop_shell::handle_run_event);
 }
 
 #[cfg(test)]
@@ -550,8 +617,26 @@ mod tests {
         );
         assert!(script.contains("TARGET='/Applications/LooseLeaf'\\''s.app'"));
         assert!(script.contains("OLD_PID='4321'"));
+        assert!(script.contains("ditto \"$SOURCE\" \"$STAGING_PATH\""));
         assert!(script.contains("BACKUP_PATH="));
         assert!(script.contains("mv \"$BACKUP_PATH\" \"$TARGET\""));
         assert!(!script.contains("xattr -cr"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn write_secure_json_enforces_0600_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("looseleaf-sec-test-{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("credentials.json");
+        write_secure_json(&target, br#"{"device_token":"secret"}"#).unwrap();
+        let mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

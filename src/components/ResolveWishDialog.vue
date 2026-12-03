@@ -1,15 +1,16 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue'
-import { Check, X } from 'lucide-vue-next'
+import { ref } from 'vue'
+import { Check, ImagePlus, X } from 'lucide-vue-next'
+import { useModalDialog } from '../composables/useModalDialog'
 import { api } from '../services/api'
-import { appStore, refreshAll, showToast } from '../stores/appStore'
+import { appStore, mediaUrl, refreshWishesDomain, showToast } from '../stores/appStore'
+import type { Attachment } from '../types/api'
 import {
-  attachDialogLightDismiss,
-  closeDialogAnimated,
   datetimeLocalToBeijingISO,
   parseYuanToCents,
   toDatetimeLocalValue,
 } from '../utils/format'
+import { compressClientImage } from '../utils/imageCompressor'
 
 const dialogRef = ref<HTMLDialogElement | null>(null)
 const resolutionType = ref<'exact' | 'altered' | 'relinquished'>('exact')
@@ -19,17 +20,37 @@ const fulfilledLocal = ref('')
 const createTransaction = ref(true)
 const createLifeEntry = ref(true)
 const entryContent = ref('')
+const wantsInstallment = ref(false)
+const installmentChannelCode = ref('')
+const installmentMonths = ref(12)
+const repaymentDay = ref(10)
+const attachments = ref<Attachment[]>([])
+const sessionUploadedKeys = new Set<string>()
+const isUploading = ref(false)
 const isSaving = ref(false)
 const errorMsg = ref('')
+const fileInputRef = ref<HTMLInputElement | null>(null)
 
-let cleanupLightDismiss: (() => void) | null = null
+function cleanupUncommitted() {
+  if (sessionUploadedKeys.size > 0) {
+    const keys = Array.from(sessionUploadedKeys)
+    sessionUploadedKeys.clear()
+    void api.cleanupUploads(keys)
+  }
+}
 
-watch(
-  () => appStore.resolveWishTarget,
-  (target) => {
-    const dlg = dialogRef.value
-    if (!dlg) return
-    if (target) {
+const { closeModal, handleCancel } = useModalDialog(
+  dialogRef,
+  () => Boolean(appStore.resolveWishTarget),
+  () => {
+    cleanupUncommitted()
+    appStore.resolveWishTarget = null
+  },
+  {
+    onOpen: () => {
+      sessionUploadedKeys.clear()
+      const target = appStore.resolveWishTarget
+      if (!target) return
       resolutionType.value = 'exact'
       actualTitle.value = target.title
       actualCostText.value = target.budget > 0 ? (target.budget / 100).toFixed(2) : '0'
@@ -37,37 +58,47 @@ watch(
       createTransaction.value = target.budget > 0
       createLifeEntry.value = true
       entryContent.value = `心愿「${target.title}」终于如愿以偿。`
+      wantsInstallment.value = false
+      installmentChannelCode.value = appStore.creditChannels[0]?.code ?? ''
+      installmentMonths.value = 12
+      repaymentDay.value = appStore.creditChannels[0]?.repayment_day ?? 10
+      attachments.value = []
       errorMsg.value = ''
-      if (!dlg.open) dlg.showModal()
-      cleanupLightDismiss?.()
-      cleanupLightDismiss = attachDialogLightDismiss(dlg, closeModal)
-    } else if (dlg.open) {
-      void closeDialogAnimated(dlg)
-    }
+    },
+    canClose: () => !isSaving.value,
   },
 )
 
-onBeforeUnmount(() => cleanupLightDismiss?.())
-
-function closeModal() {
-  const dlg = dialogRef.value
-  if (dlg?.open) {
-    void closeDialogAnimated(dlg).then(() => {
-      appStore.resolveWishTarget = null
-    })
-  } else {
-    appStore.resolveWishTarget = null
+async function handleFiles(files: FileList | File[]) {
+  const imgs = Array.from(files).filter((f) => f.type.startsWith('image/'))
+  if (!imgs.length) return
+  isUploading.value = true
+  errorMsg.value = ''
+  try {
+    for (const rawFile of imgs) {
+      const compressed = await compressClientImage(rawFile)
+      const uploaded = await api.uploadImageFile(compressed)
+      attachments.value.push(uploaded)
+      if (uploaded.object_key) sessionUploadedKeys.add(uploaded.object_key)
+    }
+  } catch (err) {
+    errorMsg.value = err instanceof Error ? err.message : '图片上传失败'
+  } finally {
+    isUploading.value = false
   }
 }
 
-function handleCancel(e: Event) {
-  e.preventDefault()
-  closeModal()
+function removeUploaded(idx: number) {
+  const [removed] = attachments.value.splice(idx, 1)
+  if (removed?.object_key && sessionUploadedKeys.has(removed.object_key)) {
+    sessionUploadedKeys.delete(removed.object_key)
+    void api.cleanupUploads([removed.object_key])
+  }
 }
 
 async function submit() {
   const target = appStore.resolveWishTarget
-  if (!target || isSaving.value) return
+  if (!target || isSaving.value || isUploading.value) return
 
   let cost = 0
   if (resolutionType.value !== 'relinquished' && actualCostText.value.trim()) {
@@ -85,6 +116,9 @@ async function submit() {
     return
   }
 
+  const resolvedAsTransaction = resolutionType.value !== 'relinquished' && createTransaction.value && cost > 0
+  const useInstallment = resolvedAsTransaction && wantsInstallment.value
+
   isSaving.value = true
   errorMsg.value = ''
   try {
@@ -93,13 +127,28 @@ async function submit() {
       actual_cost: resolutionType.value === 'relinquished' ? 0 : cost,
       resolution_type: resolutionType.value,
       actual_title: actualTitle.value.trim() || null,
-      create_transaction: resolutionType.value !== 'relinquished' && createTransaction.value && cost > 0,
+      create_transaction: resolvedAsTransaction,
       create_life_entry: createLifeEntry.value,
       entry_content: createLifeEntry.value ? entryContent.value.trim() : null,
+      attachment_ids: attachments.value.length > 0 ? attachments.value.map((a) => a.id) : undefined,
+      is_installment: useInstallment ? true : undefined,
+      installment_channel_code: useInstallment ? installmentChannelCode.value || null : null,
+      installment_total_amount: useInstallment ? cost : null,
+      installment_months: useInstallment ? Math.max(1, installmentMonths.value) : null,
+      repayment_day: useInstallment ? repaymentDay.value : null,
     })
+    const resolvedAsEntry = createLifeEntry.value
+    sessionUploadedKeys.clear()
     closeModal()
-    showToast(resolutionType.value === 'relinquished' ? `已释怀归档「${target.title}」` : `心愿「${target.title}」已圆满归档`)
-    await refreshAll(true)
+    showToast(
+      resolutionType.value === 'relinquished'
+        ? `已释怀归档「${target.title}」`
+        : `心愿「${target.title}」已圆满归档`,
+    )
+    await refreshWishesDomain(true, {
+      withLedger: resolvedAsTransaction,
+      withEntries: resolvedAsEntry,
+    })
   } catch (err) {
     errorMsg.value = err instanceof Error ? err.message : '操作失败'
   } finally {
@@ -113,9 +162,12 @@ async function submit() {
     ref="dialogRef"
     closedby="any"
     aria-labelledby="resolve-wish-title"
-    class="w-[500px] rounded-2xl bg-[var(--paper-elevated)] border border-[var(--border-divider)] shadow-xl overflow-hidden"
+    class="w-[520px] rounded-2xl bg-[var(--paper-elevated)] border border-[var(--border-divider)] shadow-xl overflow-hidden"
     @cancel="handleCancel"
-    @close="appStore.resolveWishTarget = null"
+    @close="
+      cleanupUncommitted();
+      appStore.resolveWishTarget = null;
+    "
   >
     <form class="flex flex-col" @submit.prevent="submit">
       <div class="px-6 py-4 border-b border-[var(--border-subtle)] flex items-center justify-between">
@@ -132,7 +184,7 @@ async function submit() {
         </button>
       </div>
 
-      <div class="p-6 flex flex-col gap-4">
+      <div class="p-6 flex flex-col gap-4 max-h-[75vh] overflow-y-auto paper-scroll">
         <div class="flex items-center gap-2">
           <button
             v-for="opt in [
@@ -193,6 +245,51 @@ async function submit() {
             <input v-model="createTransaction" type="checkbox" />
             <span>同步记入收支流水</span>
           </label>
+          <label
+            v-if="resolutionType !== 'relinquished' && createTransaction"
+            class="inline-flex items-center gap-2 cursor-pointer pl-5"
+          >
+            <input v-model="wantsInstallment" type="checkbox" />
+            <span>按分期付款计入</span>
+          </label>
+          <div
+            v-if="resolutionType !== 'relinquished' && createTransaction && wantsInstallment"
+            class="pl-5 grid grid-cols-3 gap-2 pt-1"
+          >
+            <label class="flex flex-col gap-1 text-[11px] text-[var(--ink-muted)]">
+              <span>分期渠道</span>
+              <select
+                v-model="installmentChannelCode"
+                class="px-2 py-1.5 rounded-lg bg-[var(--paper-subtle)] border border-[var(--border-subtle)] text-[12px] text-[var(--ink-primary)]"
+              >
+                <option value="">默认渠道</option>
+                <option v-for="ch in appStore.creditChannels" :key="ch.code" :value="ch.code">
+                  {{ ch.name }}
+                </option>
+              </select>
+            </label>
+            <label class="flex flex-col gap-1 text-[11px] text-[var(--ink-muted)]">
+              <span>期数</span>
+              <input
+                v-model.number="installmentMonths"
+                type="number"
+                min="2"
+                max="60"
+                class="px-2 py-1.5 rounded-lg bg-[var(--paper-subtle)] border border-[var(--border-subtle)] font-mono-tabular text-[12px] text-[var(--ink-primary)]"
+              />
+            </label>
+            <label class="flex flex-col gap-1 text-[11px] text-[var(--ink-muted)]">
+              <span>每月还款日</span>
+              <input
+                v-model.number="repaymentDay"
+                type="number"
+                min="1"
+                max="28"
+                class="px-2 py-1.5 rounded-lg bg-[var(--paper-subtle)] border border-[var(--border-subtle)] font-mono-tabular text-[12px] text-[var(--ink-primary)]"
+              />
+            </label>
+          </div>
+
           <label class="inline-flex items-center gap-2 cursor-pointer">
             <input v-model="createLifeEntry" type="checkbox" />
             <span>同步生成一篇散页纪念</span>
@@ -206,6 +303,56 @@ async function submit() {
           placeholder="记录这一刻的心境…"
           class="px-3 py-2 rounded-lg bg-[var(--paper-subtle)] border border-[var(--border-subtle)] text-[13px] resize-none leading-relaxed"
         />
+
+        <div class="p-3 rounded-xl bg-[var(--paper-subtle)]/70 border border-[var(--border-subtle)] flex flex-col gap-2">
+          <div class="flex items-center justify-between">
+            <span class="text-[12px] text-[var(--ink-secondary)]">
+              纪念照片（{{ attachments.length }}）
+            </span>
+            <div>
+              <input
+                ref="fileInputRef"
+                type="file"
+                accept="image/*"
+                multiple
+                class="hidden"
+                @change="
+                  (e) => {
+                    const input = e.target as HTMLInputElement;
+                    if (input.files) void handleFiles(input.files);
+                    input.value = '';
+                  }
+                "
+              />
+              <button
+                type="button"
+                :disabled="isUploading"
+                class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[var(--paper-elevated)] border border-[var(--border-subtle)] text-[11.5px] cursor-pointer hover:border-[var(--border-divider)]"
+                @click="fileInputRef?.click()"
+              >
+                <ImagePlus class="w-3.5 h-3.5 text-[var(--accent-warm)]" />
+                <span>{{ isUploading ? '上传中…' : '添加照片' }}</span>
+              </button>
+            </div>
+          </div>
+          <div v-if="attachments.length > 0" class="grid grid-cols-4 gap-2">
+            <div
+              v-for="(att, idx) in attachments"
+              :key="att.id"
+              class="relative aspect-square rounded-lg overflow-hidden bg-[var(--paper)] border border-[var(--border-subtle)] group"
+            >
+              <img :src="mediaUrl(att.thumbnail_url || att.url)" :alt="att.original_filename" class="w-full h-full object-cover" />
+              <button
+                type="button"
+                class="absolute top-1 right-1 w-5 h-5 rounded-full bg-black/65 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 cursor-pointer"
+                aria-label="移除照片"
+                @click="removeUploaded(idx)"
+              >
+                <X class="w-3 h-3" />
+              </button>
+            </div>
+          </div>
+        </div>
 
         <p v-if="errorMsg" class="text-[12px] text-[var(--accent-warm)] bg-[var(--accent-warm-soft)] px-3 py-2 rounded-lg">
           {{ errorMsg }}
@@ -222,7 +369,7 @@ async function submit() {
         </button>
         <button
           type="submit"
-          :disabled="isSaving"
+          :disabled="isSaving || isUploading"
           class="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-[var(--accent-warm)] text-white text-[12.5px] font-medium cursor-pointer disabled:opacity-50"
         >
           <Check class="w-3.5 h-3.5" />

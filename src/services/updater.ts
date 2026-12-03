@@ -1,4 +1,5 @@
 import { reactive } from 'vue'
+import pkg from '../../package.json'
 import { showToast } from '../stores/appStore'
 
 export const MAC_REPO = 'Losse-Leaf/MacOS'
@@ -9,7 +10,7 @@ export const MAC_INSTALL_COMMAND =
 
 const LAST_CHECK_AT_KEY = 'looseleaf_mac_update_last_check_at'
 const CHECK_THROTTLE_MS = 24 * 60 * 60 * 1000
-const FALLBACK_VERSION = '4.2.0'
+const FALLBACK_VERSION = pkg.version || '4.8.0'
 
 export interface GitHubReleaseAsset {
   name: string
@@ -116,6 +117,26 @@ export function parseChecksumText(text: string, assetName = ''): string | null {
   return null
 }
 
+function isAllowedReleaseAssetUrl(rawUrl: string | null | undefined): boolean {
+  if (!rawUrl) return false
+  return (
+    rawUrl.startsWith(`https://github.com/${MAC_REPO}/releases/download/`) ||
+    rawUrl.startsWith('https://objects.githubusercontent.com/')
+  )
+}
+
+function detectPreferredArchHint(): 'arm64' | 'x86_64' {
+  if (typeof navigator !== 'undefined') {
+    const ua = (navigator.userAgent || '').toLowerCase()
+    const uaDataArch = (navigator as unknown as { userAgentData?: { architecture?: string } }).userAgentData
+      ?.architecture?.toLowerCase()
+    if (uaDataArch === 'x86' || uaDataArch === 'x86_64') return 'x86_64'
+    if (uaDataArch === 'arm') return 'arm64'
+    if (ua.includes('x86_64') || ua.includes('amd64')) return 'x86_64'
+  }
+  return 'arm64'
+}
+
 export function parseReleaseInfo(
   release: GitHubReleasePayload,
   localVersion: string,
@@ -129,10 +150,18 @@ export function parseReleaseInfo(
   }
 
   const assets = Array.isArray(release.assets) ? release.assets : []
-  const zipAsset = assets.find((a) => {
-    const lower = a.name.toLowerCase()
-    return lower.endsWith('.zip') && (lower.includes('arm64') || lower.includes('looseleaf'))
-  })
+  const archHint = detectPreferredArchHint()
+  const zipAssets = assets.filter((a) => a.name.toLowerCase().endsWith('.zip') && a.browser_download_url)
+  const zipAsset =
+    zipAssets.find((a) => {
+      const lower = a.name.toLowerCase()
+      return archHint === 'x86_64'
+        ? lower.includes('x86_64') || lower.includes('x64') || lower.includes('intel')
+        : lower.includes('arm64') || lower.includes('aarch64')
+    }) ||
+    zipAssets.find((a) => a.name.toLowerCase().includes('arm64')) ||
+    zipAssets.find((a) => a.name.toLowerCase().includes('looseleaf')) ||
+    zipAssets[0]
 
   if (!zipAsset || !zipAsset.browser_download_url) {
     return { update: null, missingAsset: true }
@@ -209,7 +238,7 @@ export async function initUpdater(): Promise<void> {
 
 async function resolveUpdateSha256(info: AppUpdateInfo): Promise<string | null> {
   if (info.expectedSha256) return info.expectedSha256
-  if (!info.checksumUrl) return null
+  if (!info.checksumUrl || !isAllowedReleaseAssetUrl(info.checksumUrl)) return null
   try {
     const res = await fetch(info.checksumUrl)
     if (!res.ok) return null

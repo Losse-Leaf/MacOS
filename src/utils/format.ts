@@ -149,10 +149,12 @@ export function deriveExcerpt(entry: Pick<LifeEntry, 'title' | 'content'>): stri
 
 export function parseYuanToCents(raw: string): number | null {
   const cleaned = raw.replace(/[¥,\s]/g, '').trim()
-  if (!cleaned || !/^-?\d+(\.\d+)?$/.test(cleaned)) return null
+  if (!cleaned || !/^-?\d+(\.\d{1,2})?$/.test(cleaned)) return null
   const num = Number(cleaned)
   if (!Number.isFinite(num)) return null
-  return Math.round(num * 100)
+  const cents = Math.round(num * 100)
+  if (!Number.isSafeInteger(cents)) return null
+  return cents
 }
 
 export function formatYuan(cents: number, includeSymbol = true): string {
@@ -294,6 +296,8 @@ export function toDateInputValue(isoOrText?: string | null): string {
   return parsed.valid ? parsed.dateKey : ''
 }
 
+const parsedDateMemo = new Map<string, ParsedBeijingDate>()
+
 export function parseOccurredDate(raw?: string | null): ParsedBeijingDate {
   const text = (raw ?? '').trim()
   if (!text) {
@@ -309,6 +313,9 @@ export function parseOccurredDate(raw?: string | null): ParsedBeijingDate {
       timestamp: 0,
     }
   }
+  const cached = parsedDateMemo.get(text)
+  if (cached) return cached
+
   const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(text)
     ? text.replace(' ', 'T') + (text.includes('+') || text.endsWith('Z') ? '' : '+08:00')
     : /^\d{4}-\d{2}-\d{2}$/.test(text)
@@ -316,7 +323,7 @@ export function parseOccurredDate(raw?: string | null): ParsedBeijingDate {
       : text
   const d = new Date(normalized)
   if (Number.isNaN(d.getTime())) {
-    return {
+    const invalidRes: ParsedBeijingDate = {
       valid: false,
       year: '',
       month: '',
@@ -327,13 +334,14 @@ export function parseOccurredDate(raw?: string | null): ParsedBeijingDate {
       dotDateTime: text,
       timestamp: 0,
     }
+    return invalidRes
   }
   const p = beijingDateParts(d)
   const pad = (n: number) => String(n).padStart(2, '0')
   const time = `${pad(p.hour)}:${pad(p.minute)}`
   const dateKey = `${p.yearStr}-${p.monthStr}-${p.dayStr}`
   const dotDate = `${p.yearStr}.${p.monthStr}.${p.dayStr}`
-  return {
+  const result: ParsedBeijingDate = {
     valid: true,
     year: p.yearStr,
     month: p.monthStr,
@@ -344,6 +352,9 @@ export function parseOccurredDate(raw?: string | null): ParsedBeijingDate {
     dotDateTime: `${dotDate} ${time}`,
     timestamp: d.getTime(),
   }
+  if (parsedDateMemo.size > 1500) parsedDateMemo.clear()
+  parsedDateMemo.set(text, result)
+  return result
 }
 
 export function formatEditorialDateBadge(occurredAt?: string | null): {

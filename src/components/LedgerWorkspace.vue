@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   ArrowDown,
   ArrowUp,
@@ -23,12 +23,13 @@ import {
   X,
 } from 'lucide-vue-next'
 import { useAnimatedNumber } from '../composables/useAnimatedNumber'
-import { api } from '../services/api'
 import {
   activeInstallmentsCount,
   appStore,
+  deleteTransactionOfflineAware,
   refreshAll,
   refreshMonthlySummary,
+  saveTransactionOfflineAware,
   showToast,
 } from '../stores/appStore'
 import type { Transaction } from '../types/api'
@@ -82,6 +83,7 @@ const sortField = ref<SortField>('occurred_at')
 const quickCatTarget = ref<Transaction | null>(null)
 const quickCatPopoverRef = ref<HTMLElement | null>(null)
 const isUpdatingQuickCat = ref(false)
+const visibleCount = ref(80)
 const paymentPalette = [
   'var(--accent-warm)',
   'var(--accent-moss)',
@@ -194,11 +196,28 @@ const filteredTransactions = computed(() => {
   })
 })
 
-const dayGroups = computed(() => groupTransactionsByDay(filteredTransactions.value))
+const pagedTransactions = computed(() => filteredTransactions.value.slice(0, visibleCount.value))
+const dayGroups = computed(() => groupTransactionsByDay(pagedTransactions.value))
+
+watch(
+  [
+    () => appStore.selectedLedgerYear,
+    () => appStore.selectedLedgerMonth,
+    scopeFilter,
+    kindFilter,
+    selectedCategory,
+    selectedDateKey,
+    () => appStore.searchQuery,
+    () => appStore.ledgerDisplayMode,
+  ],
+  () => {
+    visibleCount.value = 80
+  },
+)
 
 const presentationById = computed(() => {
   const map = new Map<number, TransactionPresentation>()
-  for (const tx of filteredTransactions.value) {
+  for (const tx of pagedTransactions.value) {
     map.set(tx.id, presentTransaction(tx))
   }
   return map
@@ -232,23 +251,22 @@ async function applyQuickCategory(nextCat: string) {
 
   isUpdatingQuickCat.value = true
   try {
-    const updated = await api.updateTransaction(target.id, {
-      amount: target.amount,
-      currency: target.currency,
-      original_amount: target.original_amount,
-      exchange_rate: target.exchange_rate,
-      type: target.type,
-      category: nextCat,
-      title: target.title,
-      note: target.note,
-      payment_method: target.payment_method,
-      occurred_at: target.occurred_at,
+    const res = await saveTransactionOfflineAware({
+      editingId: target.id,
+      payload: {
+        amount: target.amount,
+        currency: target.currency,
+        original_amount: target.original_amount,
+        exchange_rate: target.exchange_rate,
+        type: target.type,
+        category: nextCat,
+        title: target.title,
+        note: target.note,
+        payment_method: target.payment_method,
+        occurred_at: target.occurred_at,
+      },
     })
-    const idx = appStore.transactions.findIndex((x) => x.id === updated.id)
-    if (idx >= 0) appStore.transactions[idx] = updated
-    showToast(`已归类为「${nextCat}」`)
-    await refreshMonthlySummary(appStore.selectedLedgerYear, appStore.selectedLedgerMonth)
-    void refreshAll(true)
+    showToast(res.queued ? `已离线归类为「${nextCat}」` : `已归类为「${nextCat}」`)
   } catch (err) {
     showToast(err instanceof Error ? err.message : '修改分类失败', true)
   } finally {
@@ -273,6 +291,8 @@ const sortedTransactions = computed(() => {
     return factor * collator.compare(a.title || a.category, b.title || b.category)
   })
 })
+
+const pagedSortedTransactions = computed(() => sortedTransactions.value.slice(0, visibleCount.value))
 
 function toggleSort(field: SortField) {
   if (sortField.value === field) {
@@ -310,11 +330,8 @@ function askDeleteTx(tx: Transaction) {
     confirmText: '确认删除',
     danger: true,
     onConfirm: async () => {
-      await api.deleteTransaction(tx.id)
-      appStore.transactions = appStore.transactions.filter((x) => x.id !== tx.id)
-      showToast('已删除流水记录')
-      await refreshMonthlySummary(appStore.selectedLedgerYear, appStore.selectedLedgerMonth)
-      void refreshAll(true)
+      const res = await deleteTransactionOfflineAware(tx)
+      showToast(res.queued ? '已离线删除，联网后自动同步' : '已删除流水记录')
     },
   }
 }
@@ -960,7 +977,7 @@ onBeforeUnmount(() => window.removeEventListener('looseleaf-focus-filter', handl
               </tr>
             </thead>
             <tbody class="divide-y divide-[var(--border-subtle)] text-[13px]">
-              <tr v-for="tx in sortedTransactions" :key="tx.id" class="group hover:bg-[var(--paper-subtle)]/45">
+              <tr v-for="tx in pagedSortedTransactions" :key="tx.id" class="group hover:bg-[var(--paper-subtle)]/45">
                 <td class="px-4 py-2.5 font-mono-tabular text-[12px] text-[var(--ink-secondary)] whitespace-nowrap">
                   {{ compactListDate(tx.occurred_at) }}
                 </td>
@@ -1033,6 +1050,19 @@ onBeforeUnmount(() => window.removeEventListener('looseleaf-focus-filter', handl
           </table>
         </div>
         </Transition>
+
+        <div
+          v-if="visibleCount < filteredTransactions.length"
+          class="mt-4 flex justify-center"
+        >
+          <button
+            type="button"
+            class="px-4 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--paper-elevated)] hover:border-[var(--border-divider)] text-[12.5px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition-colors cursor-pointer"
+            @click="visibleCount += 80"
+          >
+            加载更多（已显示 {{ visibleCount }} / {{ filteredTransactions.length }} 条）
+          </button>
+        </div>
       </div>
     </div>
     </Transition>

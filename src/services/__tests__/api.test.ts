@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { buildOIDCLoginUrl, parsePairLink, resolveMediaUrl } from '../api'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { ApiClient, buildOIDCLoginUrl, parsePairLink, resolveMediaUrl } from '../api'
 
 describe('api auth & url helpers', () => {
   it('builds valid OIDC login URL', () => {
@@ -30,5 +30,90 @@ describe('api auth & url helpers', () => {
       'https://cdn.example.com/1.png',
     )
     expect(resolveMediaUrl('', 'https://leaf.starryheavens.uk')).toBe('')
+  })
+})
+
+describe('ApiClient transport & sync protocol', () => {
+  const originalFetch = globalThis.fetch
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch
+    vi.restoreAllMocks()
+  })
+
+  it('sends ?since=&include_deleted=true without If-None-Match and derives cursor', async () => {
+    let capturedUrl = ''
+    let capturedHeaders = new Headers()
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      capturedUrl = String(input)
+      capturedHeaders = new Headers(init?.headers)
+      return new Response(
+        JSON.stringify({
+          code: 0,
+          data: {
+            entries: [
+              {
+                id: 7,
+                type: 'life',
+                title: 'Synced',
+                content: 'Body',
+                occurred_at: '2026-12-01T10:00:00+08:00',
+                updated_at: '2026-12-03T01:00:00+08:00',
+                is_private: false,
+                attachments: [],
+              },
+            ],
+            total: 1,
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json', 'X-Sync-Cursor': '2026-12-03T01:05:00+08:00' } },
+      )
+    }) as typeof fetch
+
+    const client = new ApiClient()
+    client.setConfig('https://leaf.example.com', 'tok-123')
+    const res = await client.fetchEntriesSync('2026-12-02T00:00:00+08:00')
+
+    expect(capturedUrl).toContain('since=2026-12-02T00%3A00%3A00%2B08%3A00')
+    expect(capturedUrl).toContain('include_deleted=true')
+    expect(capturedHeaders.get('If-None-Match')).toBeNull()
+    expect(capturedHeaders.get('Authorization')).toBe('Bearer tok-123')
+    expect(res.cursor).toBe('2026-12-03T01:05:00+08:00')
+    expect(res.items).toHaveLength(1)
+  })
+
+  it('invokes unauthorized handler on 401 and ignores 404/network errors on cleanupUploads', async () => {
+    const onUnauthorized = vi.fn()
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes('/files/cleanup')) {
+        return new Response(null, { status: 404 })
+      }
+      return new Response(JSON.stringify({ message: 'Token revoked' }), { status: 401 })
+    }) as typeof fetch
+
+    const client = new ApiClient()
+    client.setConfig('https://leaf.example.com', 'tok-bad', onUnauthorized)
+
+    await expect(client.fetchSession()).rejects.toThrow('Token revoked')
+    expect(onUnauthorized).toHaveBeenCalledTimes(1)
+
+    await expect(client.cleanupUploads(['uploads/orphan.jpg'])).resolves.toBeUndefined()
+  })
+
+  it('aborts hung requests cleanly on caller signal abort', async () => {
+    globalThis.fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      return await new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }))
+        })
+      })
+    }) as typeof fetch
+
+    const client = new ApiClient()
+    client.setConfig('https://leaf.example.com', 'tok-1')
+    const ac = new AbortController()
+    const promise = client.searchGlobalArchive('coffee', 10, ac.signal)
+    ac.abort()
+    await expect(promise).rejects.toThrow('请求已取消')
   })
 })

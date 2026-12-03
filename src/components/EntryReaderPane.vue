@@ -10,6 +10,7 @@ import {
   Lock,
   LockOpen,
   MapPin,
+  Navigation,
   Plus,
   Trash2,
   X,
@@ -19,13 +20,15 @@ import { openExternalUrl } from '../services/credentials'
 import {
   activeStreamEntry,
   appStore,
+  deleteEntryOfflineAware,
   mediaUrl,
-  refreshAll,
+  saveEntryOfflineAware,
   selectSpace,
   showToast,
 } from '../stores/appStore'
 import type { Attachment, EntryCategory } from '../types/api'
 import { estimateReadingStats } from '../utils/dashboardMetrics'
+import { extractPhotoExif, reverseGeocodeCoordinates } from '../utils/exifReader'
 import {
   ALL_ENTRY_CATEGORIES,
   datetimeLocalToBeijingISO,
@@ -41,6 +44,14 @@ import {
   toDatetimeLocalValue,
   VESPER_SPACE_URL,
 } from '../utils/format'
+import { compressClientImage } from '../utils/imageCompressor'
+import { renderEditorialMarkdown } from '../utils/markdown'
+
+interface StagedEditPhoto {
+  id: string
+  file: File
+  previewUrl: string
+}
 
 const isEditing = ref(false)
 const editTitle = ref('')
@@ -48,8 +59,13 @@ const editContent = ref('')
 const editCategory = ref<EntryCategory>('daily')
 const editLocation = ref('')
 const editOccurredLocal = ref('')
+const editOccurredTouched = ref(false)
 const editIsPrivate = ref(false)
 const editAttachments = ref<Attachment[]>([])
+const stagedPhotos = ref<StagedEditPhoto[]>([])
+const sessionUploadedKeys = new Set<string>()
+const exifCoords = ref<{ lat: number; lon: number } | null>(null)
+const isGeocoding = ref(false)
 const isUploading = ref(false)
 const isSaving = ref(false)
 const editError = ref('')
@@ -58,6 +74,61 @@ const textareaRef = ref<HTMLTextAreaElement | null>(null)
 const fileInputRef = ref<HTMLInputElement | null>(null)
 
 const entry = computed(() => activeStreamEntry.value)
+const renderedMarkdown = computed(() => (entry.value ? renderEditorialMarkdown(entry.value.content) : ''))
+
+function revokeEditStagedUrls() {
+  for (const item of stagedPhotos.value) {
+    URL.revokeObjectURL(item.previewUrl)
+  }
+  stagedPhotos.value = []
+}
+
+function cleanupSessionUploads() {
+  if (sessionUploadedKeys.size > 0) {
+    const keys = Array.from(sessionUploadedKeys)
+    sessionUploadedKeys.clear()
+    void api.cleanupUploads(keys)
+  }
+  revokeEditStagedUrls()
+}
+
+function isEditDirty(): boolean {
+  if (!isEditing.value || !entry.value) return false
+  const orig = entry.value
+  const origIds = orig.attachments.map((a) => a.id).join(',')
+  const currIds = editAttachments.value.map((a) => a.id).join(',')
+  return (
+    editTitle.value !== orig.title ||
+    editContent.value !== orig.content ||
+    editCategory.value !== normalizeCategory(orig.category) ||
+    editLocation.value !== (orig.location ?? '') ||
+    editOccurredLocal.value !== toDatetimeLocalValue(orig.occurred_at) ||
+    editIsPrivate.value !== orig.is_private ||
+    origIds !== currIds ||
+    stagedPhotos.value.length > 0
+  )
+}
+
+function requestCancelEdit() {
+  if (!isEditing.value) return
+  if (!isEditDirty()) {
+    cleanupSessionUploads()
+    isEditing.value = false
+    editError.value = ''
+    return
+  }
+  appStore.confirmRequest = {
+    title: '放弃未保存的编辑？',
+    message: '当前散页手稿仍有未保存修改，确定放弃并退出编辑态吗？',
+    confirmText: '放弃修改',
+    danger: true,
+    onConfirm: () => {
+      cleanupSessionUploads()
+      isEditing.value = false
+      editError.value = ''
+    },
+  }
+}
 
 const readingStats = computed(() => (entry.value ? estimateReadingStats(entry.value) : null))
 const syncedToVesperSpace = computed(() =>
@@ -74,7 +145,10 @@ const photoGridClass = computed(() => {
 watch(
   () => entry.value?.id,
   () => {
-    isEditing.value = false
+    if (isEditing.value) {
+      cleanupSessionUploads()
+      isEditing.value = false
+    }
     editError.value = ''
   },
 )
@@ -84,27 +158,47 @@ watch(
   () => {
     if (!entry.value) return
     if (isEditing.value) {
-      isEditing.value = false
+      requestCancelEdit()
     } else {
-      startEdit()
+      void startEdit()
     }
   },
 )
 
 async function startEdit() {
   if (!entry.value) return
+  sessionUploadedKeys.clear()
+  revokeEditStagedUrls()
   const target = entry.value
   editTitle.value = target.title
   editContent.value = target.content
   editCategory.value = normalizeCategory(target.category)
   editLocation.value = target.location ?? ''
   editOccurredLocal.value = toDatetimeLocalValue(target.occurred_at)
+  editOccurredTouched.value = false
   editIsPrivate.value = target.is_private
   editAttachments.value = [...target.attachments]
+  exifCoords.value = null
   editError.value = ''
   isEditing.value = true
   await nextTick()
   textareaRef.value?.focus()
+}
+
+async function resolveEditExifLocation() {
+  if (!exifCoords.value || isGeocoding.value) return
+  isGeocoding.value = true
+  try {
+    const place = await reverseGeocodeCoordinates(exifCoords.value.lat, exifCoords.value.lon)
+    if (place) {
+      editLocation.value = place
+      showToast(`已填入照片拍摄地：${place}`)
+    } else {
+      showToast('未能从坐标解析出具体地名', true)
+    }
+  } finally {
+    isGeocoding.value = false
+  }
 }
 
 async function handleFiles(files: FileList | File[]) {
@@ -113,15 +207,58 @@ async function handleFiles(files: FileList | File[]) {
   isUploading.value = true
   editError.value = ''
   try {
-    for (const file of list) {
-      const uploaded = await api.uploadImageFile(file)
-      editAttachments.value.push(uploaded)
+    for (const rawFile of list) {
+      const exif = await extractPhotoExif(rawFile)
+      if (exif.occurredAt && !editOccurredTouched.value) {
+        editOccurredLocal.value = toDatetimeLocalValue(exif.occurredAt)
+      }
+      if (
+        typeof exif.latitude === 'number' &&
+        typeof exif.longitude === 'number' &&
+        !exifCoords.value
+      ) {
+        exifCoords.value = { lat: exif.latitude, lon: exif.longitude }
+      }
+
+      const compressed = await compressClientImage(rawFile)
+      if (!appStore.isOnline) {
+        stagedPhotos.value.push({
+          id: crypto.randomUUID(),
+          file: compressed,
+          previewUrl: URL.createObjectURL(compressed),
+        })
+        continue
+      }
+      try {
+        const uploaded = await api.uploadImageFile(compressed)
+        editAttachments.value.push(uploaded)
+        if (uploaded.object_key) sessionUploadedKeys.add(uploaded.object_key)
+      } catch {
+        stagedPhotos.value.push({
+          id: crypto.randomUUID(),
+          file: compressed,
+          previewUrl: URL.createObjectURL(compressed),
+        })
+      }
     }
   } catch (err) {
     editError.value = err instanceof Error ? err.message : '图片上传失败'
   } finally {
     isUploading.value = false
   }
+}
+
+function removeEditAttachment(idx: number) {
+  const [removed] = editAttachments.value.splice(idx, 1)
+  if (removed?.object_key && sessionUploadedKeys.has(removed.object_key)) {
+    sessionUploadedKeys.delete(removed.object_key)
+    void api.cleanupUploads([removed.object_key])
+  }
+}
+
+function removeStagedPhoto(idx: number) {
+  const [removed] = stagedPhotos.value.splice(idx, 1)
+  if (removed) URL.revokeObjectURL(removed.previewUrl)
 }
 
 function handlePaste(e: ClipboardEvent) {
@@ -149,7 +286,7 @@ async function saveEdit() {
   if (!entry.value || isSaving.value || isUploading.value) return
   const cleanTitle = editTitle.value.trim()
   const cleanContent = editContent.value.trim()
-  if (!cleanTitle && !cleanContent && editAttachments.value.length === 0) {
+  if (!cleanTitle && !cleanContent && editAttachments.value.length === 0 && stagedPhotos.value.length === 0) {
     editError.value = '标题、正文与配图不能同时为空'
     return
   }
@@ -158,27 +295,26 @@ async function saveEdit() {
   editError.value = ''
   try {
     const ids = editAttachments.value.map((a) => a.id)
-    const updated = await api.updateEntry(entry.value.id, {
-      type: entry.value.type === 'wish' ? 'wish' : 'life',
-      category: toBackendCategory(editCategory.value),
-      title: cleanTitle,
-      content: cleanContent,
-      occurred_at: datetimeLocalToBeijingISO(editOccurredLocal.value),
-      location: editLocation.value.trim(),
-      is_private: editIsPrivate.value,
-      attachment_ids: ids,
-      clear_attachments: ids.length === 0,
+    const res = await saveEntryOfflineAware({
+      editingId: entry.value.id,
+      updatePayload: {
+        type: entry.value.type === 'wish' ? 'wish' : 'life',
+        category: toBackendCategory(editCategory.value),
+        title: cleanTitle,
+        content: cleanContent,
+        occurred_at: datetimeLocalToBeijingISO(editOccurredLocal.value),
+        location: editLocation.value.trim(),
+        is_private: editIsPrivate.value,
+        attachment_ids: ids,
+        clear_attachments: ids.length === 0 && stagedPhotos.value.length === 0,
+      },
+      stagedFiles: stagedPhotos.value.map((s) => s.file),
     })
 
-    const idx = appStore.entries.findIndex((x) => x.id === updated.id)
-    if (idx >= 0) {
-      appStore.entries[idx] = updated
-    } else {
-      appStore.hydratedRemoteEntry = updated
-    }
+    sessionUploadedKeys.clear()
+    revokeEditStagedUrls()
     isEditing.value = false
-    showToast('已更新散页手稿')
-    void refreshAll(true)
+    showToast(res.queued ? '已离线暂存修改，联网后自动同步' : '已更新散页手稿')
   } catch (err) {
     editError.value = err instanceof Error ? err.message : '保存失败'
   } finally {
@@ -190,11 +326,18 @@ async function togglePrivacy() {
   if (!entry.value) return
   const target = entry.value
   try {
-    const updated = await api.updateEntry(target.id, { is_private: !target.is_private })
-    const idx = appStore.entries.findIndex((x) => x.id === updated.id)
-    if (idx >= 0) appStore.entries[idx] = updated
-    if (appStore.hydratedRemoteEntry?.id === updated.id) appStore.hydratedRemoteEntry = updated
-    showToast(updated.is_private ? '已设为仅自己可见（私密）' : '已设为公开可见')
+    const nextPrivate = !target.is_private
+    const res = await saveEntryOfflineAware({
+      editingId: target.id,
+      updatePayload: { is_private: nextPrivate },
+    })
+    showToast(
+      res.queued
+        ? '已离线修改隐私状态，联网后自动同步'
+        : res.entry.is_private
+          ? '已设为仅自己可见（私密）'
+          : '已设为公开可见',
+    )
   } catch (err) {
     showToast(err instanceof Error ? err.message : '切换隐私失败', true)
   }
@@ -221,13 +364,8 @@ function askDelete() {
     confirmText: '确认删除',
     danger: true,
     onConfirm: async () => {
-      await api.deleteEntry(target.id)
-      appStore.entries = appStore.entries.filter((x) => x.id !== target.id)
-      if (appStore.selectedEntryId === target.id) {
-        appStore.selectedEntryId = appStore.entries[0]?.id ?? null
-      }
-      showToast('已删除散页手稿')
-      void refreshAll(true)
+      const res = await deleteEntryOfflineAware(target)
+      showToast(res.queued ? '已离线删除，联网后自动同步' : '已删除散页手稿')
     },
   }
 }
@@ -281,7 +419,7 @@ function tileSpanClass(total: number, index: number): string {
           <button
             type="button"
             class="px-3 py-1.5 rounded-lg border border-[var(--border-subtle)] text-[12px] text-[var(--ink-secondary)] hover:bg-[var(--paper-subtle)] cursor-pointer"
-            @click="isEditing = false"
+            @click="requestCancelEdit"
           >
             取消
           </button>
@@ -304,7 +442,8 @@ function tileSpanClass(total: number, index: number): string {
         @keydown.meta.s.prevent="saveEdit"
         @keydown.ctrl.s.prevent="saveEdit"
         @keydown.meta.enter.prevent="saveEdit"
-        @keydown.esc.stop="isEditing = false"
+        @keydown.ctrl.enter.prevent="saveEdit"
+        @keydown.esc.stop="requestCancelEdit"
       >
         <div class="max-w-[680px] mx-auto flex flex-col gap-5">
           <div class="flex flex-wrap items-center justify-between gap-3">
@@ -338,6 +477,7 @@ function tileSpanClass(total: number, index: number): string {
               type="datetime-local"
               aria-label="发生时刻"
               class="px-2.5 py-1.5 rounded-lg bg-[var(--paper-subtle)] border border-[var(--border-subtle)] text-[12px] font-mono-tabular text-[var(--ink-primary)]"
+              @input="editOccurredTouched = true"
             />
             <div class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[var(--paper-subtle)] border border-[var(--border-subtle)] focus-within:border-[var(--accent-warm)]/55 focus-within:ring-2 focus-within:ring-[var(--accent-warm-soft)] transition-all">
               <MapPin class="w-3.5 h-3.5 text-[var(--ink-muted)]" />
@@ -349,6 +489,16 @@ function tileSpanClass(total: number, index: number): string {
                 class="bg-transparent text-[12px] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] w-44 focus-visible:shadow-none focus-visible:border-transparent focus-visible:outline-none"
               />
             </div>
+            <button
+              v-if="exifCoords"
+              type="button"
+              :disabled="isGeocoding"
+              class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[var(--paper-subtle)] border border-[var(--border-subtle)] hover:border-[var(--border-divider)] text-[11.5px] text-[var(--ink-secondary)] cursor-pointer disabled:opacity-50"
+              @click="resolveEditExifLocation"
+            >
+              <Navigation class="w-3 h-3 text-[var(--accent-warm)]" />
+              <span>{{ isGeocoding ? '解析中…' : '从照片 GPS 解析地点' }}</span>
+            </button>
           </div>
 
           <input
@@ -371,7 +521,7 @@ function tileSpanClass(total: number, index: number): string {
           <div class="p-3.5 rounded-2xl bg-[var(--paper-subtle)]/70 border border-[var(--border-subtle)] flex flex-col gap-3">
             <div class="flex items-center justify-between">
               <span class="text-[12px] font-medium text-[var(--ink-secondary)]">
-                相纸与配图（{{ editAttachments.length }}）
+                相纸与配图（{{ editAttachments.length + stagedPhotos.length }}）
               </span>
               <div>
                 <input
@@ -400,7 +550,7 @@ function tileSpanClass(total: number, index: number): string {
               </div>
             </div>
 
-            <div v-if="editAttachments.length > 0" class="grid grid-cols-4 gap-2.5">
+            <div v-if="editAttachments.length > 0 || stagedPhotos.length > 0" class="grid grid-cols-4 gap-2.5">
               <div
                 v-for="(att, idx) in editAttachments"
                 :key="att.id"
@@ -415,7 +565,27 @@ function tileSpanClass(total: number, index: number): string {
                   type="button"
                   class="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-black/65 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
                   aria-label="移除照片"
-                  @click="editAttachments.splice(idx, 1)"
+                  @click="removeEditAttachment(idx)"
+                >
+                  <X class="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div
+                v-for="(staged, idx) in stagedPhotos"
+                :key="staged.id"
+                class="relative aspect-square rounded-xl overflow-hidden bg-[var(--paper)] border border-dashed border-[var(--accent-warm)]/60 group"
+              >
+                <img
+                  :src="staged.previewUrl"
+                  :alt="staged.file.name"
+                  class="w-full h-full object-cover opacity-85"
+                />
+                <span class="absolute bottom-1 left-1 px-1 py-0.2 rounded bg-black/65 text-[9.5px] text-white">待同步</span>
+                <button
+                  type="button"
+                  class="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-black/65 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
+                  aria-label="移除待传照片"
+                  @click="removeStagedPhoto(idx)"
                 >
                   <X class="w-3.5 h-3.5" />
                 </button>
@@ -563,10 +733,9 @@ function tileSpanClass(total: number, index: number): string {
 
             <div
               v-if="entry.content.trim()"
-              class="selectable-text text-[15.5px] leading-[1.9] text-[var(--ink-primary)] whitespace-pre-wrap break-words"
-            >
-              {{ entry.content }}
-            </div>
+              class="selectable-text editorial-markdown text-[15.5px] leading-[1.9] text-[var(--ink-primary)] break-words"
+              v-html="renderedMarkdown"
+            />
 
             <!-- 非对称杂志级相册排版 -->
             <div
@@ -611,5 +780,45 @@ function tileSpanClass(total: number, index: number): string {
 
 .reader-icon-btn {
   @apply p-1.5 rounded-lg text-[var(--ink-secondary)] hover:bg-[var(--paper-subtle)] hover:text-[var(--ink-primary)] transition-colors cursor-pointer;
+}
+
+.editorial-markdown :deep(p) {
+  @apply my-3 first:mt-0 last:mb-0;
+}
+.editorial-markdown :deep(h1),
+.editorial-markdown :deep(h2),
+.editorial-markdown :deep(h3) {
+  @apply font-serif-editorial font-semibold text-[var(--ink-primary)] mt-5 mb-2 first:mt-0;
+}
+.editorial-markdown :deep(h1) {
+  @apply text-[22px];
+}
+.editorial-markdown :deep(h2) {
+  @apply text-[19px];
+}
+.editorial-markdown :deep(h3) {
+  @apply text-[16.5px];
+}
+.editorial-markdown :deep(blockquote) {
+  @apply my-3 pl-4 border-l-2 border-[var(--accent-warm)]/45 text-[var(--ink-secondary)] italic;
+}
+.editorial-markdown :deep(ul),
+.editorial-markdown :deep(ol) {
+  @apply my-3 pl-6 flex flex-col gap-1;
+}
+.editorial-markdown :deep(ul) {
+  @apply list-disc;
+}
+.editorial-markdown :deep(ol) {
+  @apply list-decimal;
+}
+.editorial-markdown :deep(code) {
+  @apply px-1.5 py-0.5 rounded bg-[var(--paper-subtle)] font-mono-tabular text-[13.5px];
+}
+.editorial-markdown :deep(pre) {
+  @apply my-3 p-3.5 rounded-xl bg-[var(--paper-subtle)] border border-[var(--border-subtle)] overflow-x-auto text-[13px];
+}
+.editorial-markdown :deep(a) {
+  @apply text-[var(--accent-warm)] underline underline-offset-2;
 }
 </style>

@@ -4,6 +4,7 @@ import {
   Check,
   Copy,
   Download,
+  Edit3,
   ExternalLink,
   Globe,
   Keyboard,
@@ -17,6 +18,7 @@ import {
   Sparkles,
   Sun,
   Trash2,
+  X,
 } from 'lucide-vue-next'
 import { api, isValidHubUrl } from '../services/api'
 import {
@@ -46,6 +48,13 @@ const profileMotto = ref(appStore.profile.motto)
 const profileBio = ref(appStore.profile.bio)
 const profileDirty = ref(false)
 const savingProfile = ref(false)
+const isTauriEnv = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
+const closeToTray = ref(true)
+const globalShortcutEnabled = ref(true)
+const savingDesktopPref = ref(false)
+const editingDeviceId = ref<string | null>(null)
+const editingDeviceName = ref('')
+const renamingDeviceId = ref<string | null>(null)
 
 watch(
   () => appStore.hubUrl,
@@ -66,8 +75,87 @@ watch(
   { deep: true },
 )
 
+async function loadDesktopPrefs() {
+  if (!isTauriEnv) return
+  try {
+    const { invoke } = await import('@tauri-apps/api/core')
+    const prefs = await invoke<{ close_to_tray: boolean; global_shortcut_enabled: boolean }>('get_desktop_prefs')
+    closeToTray.value = prefs.close_to_tray
+    globalShortcutEnabled.value = prefs.global_shortcut_enabled
+  } catch {
+    // ignore outside desktop host
+  }
+}
+
+async function toggleCloseToTray(next: boolean) {
+  if (!isTauriEnv || savingDesktopPref.value) return
+  savingDesktopPref.value = true
+  try {
+    const { invoke } = await import('@tauri-apps/api/core')
+    const prefs = await invoke<{ close_to_tray: boolean; global_shortcut_enabled: boolean }>('set_close_to_tray', {
+      enabled: next,
+    })
+    closeToTray.value = prefs.close_to_tray
+    showToast(prefs.close_to_tray ? '关闭主窗口将最小化到菜单栏' : '关闭主窗口将直接退出')
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : '更新桌面偏好失败', true)
+  } finally {
+    savingDesktopPref.value = false
+  }
+}
+
+async function toggleGlobalShortcut(next: boolean) {
+  if (!isTauriEnv || savingDesktopPref.value) return
+  savingDesktopPref.value = true
+  try {
+    const { invoke } = await import('@tauri-apps/api/core')
+    const prefs = await invoke<{ close_to_tray: boolean; global_shortcut_enabled: boolean }>(
+      'set_global_shortcut_enabled',
+      { enabled: next },
+    )
+    globalShortcutEnabled.value = prefs.global_shortcut_enabled
+    showToast(prefs.global_shortcut_enabled ? '已启用全局速记快捷键 ⌘⇧L' : '已停用全局速记快捷键')
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : '更新快捷键设置失败', true)
+  } finally {
+    savingDesktopPref.value = false
+  }
+}
+
+function startRenameDevice(dev: TrustedDevice) {
+  editingDeviceId.value = dev.device_id
+  editingDeviceName.value = dev.name
+}
+
+function cancelRenameDevice() {
+  editingDeviceId.value = null
+  editingDeviceName.value = ''
+}
+
+async function submitDeviceRename(dev: TrustedDevice) {
+  const nextName = editingDeviceName.value.trim()
+  if (!nextName || nextName === dev.name || renamingDeviceId.value) {
+    cancelRenameDevice()
+    return
+  }
+  renamingDeviceId.value = dev.device_id
+  try {
+    const updated = await api.updateDeviceName(dev.device_id, nextName)
+    appStore.trustedDevices = appStore.trustedDevices.map((item) =>
+      item.device_id === dev.device_id ? { ...item, name: updated.name } : item,
+    )
+    cancelRenameDevice()
+    showToast('设备名称已更新')
+  } catch (err) {
+    showToast(err instanceof Error ? err.message : '重命名设备失败', true)
+  } finally {
+    renamingDeviceId.value = null
+  }
+}
+
 onMounted(() => {
   void refreshTrustedDevices()
+  void loadDesktopPrefs()
 })
 
 const hubHostLabel = computed(() => {
@@ -355,8 +443,38 @@ const shortcutItems = [
                       <component :is="deviceMeta(dev).icon" class="w-4 h-4" />
                     </span>
 
-                    <div class="min-w-0">
-                      <div class="flex items-center gap-2 text-[13px] font-medium">
+                    <div class="min-w-0 flex-1">
+                      <form
+                        v-if="editingDeviceId === dev.device_id"
+                        class="flex items-center gap-1.5"
+                        @submit.prevent="submitDeviceRename(dev)"
+                      >
+                        <input
+                          v-model="editingDeviceName"
+                          type="text"
+                          maxlength="48"
+                          class="h-7 px-2 rounded-lg border border-[var(--border-divider)] bg-[var(--paper)] text-[12.5px] text-[var(--ink-primary)] min-w-0 flex-1"
+                          aria-label="新设备名称"
+                          @keydown.esc.prevent="cancelRenameDevice"
+                        />
+                        <button
+                          type="submit"
+                          :disabled="renamingDeviceId === dev.device_id"
+                          class="p-1 rounded-md text-[var(--accent-moss)] hover:bg-[var(--accent-moss-soft)] cursor-pointer shrink-0"
+                          aria-label="保存设备名称"
+                        >
+                          <Check class="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          class="p-1 rounded-md text-[var(--ink-muted)] hover:bg-[var(--paper)] cursor-pointer shrink-0"
+                          aria-label="取消重命名"
+                          @click="cancelRenameDevice"
+                        >
+                          <X class="w-3.5 h-3.5" />
+                        </button>
+                      </form>
+                      <div v-else class="flex items-center gap-2 text-[13px] font-medium">
                         <span class="truncate text-[var(--ink-primary)]">{{ dev.name }}</span>
                         <span
                           v-if="dev.is_current || dev.device_id === appStore.deviceId"
@@ -372,16 +490,28 @@ const shortcutItems = [
                     </div>
                   </div>
 
-                  <button
-                    v-if="!dev.is_current && dev.device_id !== appStore.deviceId"
-                    type="button"
-                    class="p-1.5 rounded-lg text-[var(--ink-muted)] hover:text-[var(--accent-warm)] hover:bg-[var(--accent-warm-soft)] transition-colors cursor-pointer shrink-0"
-                    title="吊销设备访问权"
-                    aria-label="吊销设备"
-                    @click="revokeDevice(dev.device_id, dev.name)"
-                  >
-                    <Trash2 class="w-4 h-4" />
-                  </button>
+                  <div class="flex items-center gap-1 shrink-0">
+                    <button
+                      v-if="editingDeviceId !== dev.device_id"
+                      type="button"
+                      class="p-1.5 rounded-lg text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--paper)] transition-colors cursor-pointer"
+                      title="重命名设备"
+                      aria-label="重命名设备"
+                      @click="startRenameDevice(dev)"
+                    >
+                      <Edit3 class="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      v-if="!dev.is_current && dev.device_id !== appStore.deviceId"
+                      type="button"
+                      class="p-1.5 rounded-lg text-[var(--ink-muted)] hover:text-[var(--accent-warm)] hover:bg-[var(--accent-warm-soft)] transition-colors cursor-pointer shrink-0"
+                      title="吊销设备访问权"
+                      aria-label="吊销设备"
+                      @click="revokeDevice(dev.device_id, dev.name)"
+                    >
+                      <Trash2 class="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
 
                 <div v-if="appStore.trustedDevices.length === 0" class="px-3.5 py-5 text-center text-[12px] text-[var(--ink-muted)]">
@@ -492,6 +622,39 @@ const shortcutItems = [
                     <Check v-if="appStore.themeMode === item.id" class="w-3.5 h-3.5 text-[var(--accent-warm)] shrink-0" />
                   </div>
                 </button>
+              </div>
+            </section>
+
+            <!-- 桌面行为 -->
+            <section v-if="isTauriEnv" class="settings-card">
+              <h2 class="settings-title">桌面行为</h2>
+              <div class="flex flex-col gap-3">
+                <label class="flex items-center justify-between gap-3 cursor-pointer">
+                  <div class="min-w-0">
+                    <div class="text-[13px] font-medium text-[var(--ink-primary)]">关闭主窗口时最小化到菜单栏</div>
+                    <div class="text-[11px] text-[var(--ink-muted)]">点按红灯或 ⌘W 后保持托盘常驻，随时唤起</div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    :checked="closeToTray"
+                    :disabled="savingDesktopPref"
+                    class="w-4 h-4 accent-[var(--accent-warm)] cursor-pointer shrink-0"
+                    @change="toggleCloseToTray(($event.target as HTMLInputElement).checked)"
+                  />
+                </label>
+                <label class="flex items-center justify-between gap-3 cursor-pointer pt-2 border-t border-[var(--border-subtle)]">
+                  <div class="min-w-0">
+                    <div class="text-[13px] font-medium text-[var(--ink-primary)]">全局速记快捷键 ⌘⇧L</div>
+                    <div class="text-[11px] text-[var(--ink-muted)]">在任意桌面应用中快速唤起散页并打开新散页</div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    :checked="globalShortcutEnabled"
+                    :disabled="savingDesktopPref"
+                    class="w-4 h-4 accent-[var(--accent-warm)] cursor-pointer shrink-0"
+                    @change="toggleGlobalShortcut(($event.target as HTMLInputElement).checked)"
+                  />
+                </label>
               </div>
             </section>
 

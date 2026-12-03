@@ -60,7 +60,10 @@ import DonutSpectrumChart from './dashboard/DonutSpectrumChart.vue'
 import ExchangeRateStrip from './dashboard/ExchangeRateStrip.vue'
 import QuickLedgerBar from './ledger/QuickLedgerBar.vue'
 
-const nowParts = computed(() => beijingDateParts())
+const nowParts = computed(() => {
+  void appStore.clockTick
+  return beijingDateParts()
+})
 
 const greeting = computed(() => {
   const h = nowParts.value.hour
@@ -86,13 +89,15 @@ const currentMonthPoint = computed(() => monthlyTrend.value[monthlyTrend.value.l
 const prevMonthPoint = computed(() => monthlyTrend.value[monthlyTrend.value.length - 2])
 
 const monthExpenseCents = computed(() =>
-  appStore.selectedLedgerYear === nowParts.value.year && appStore.selectedLedgerMonth === nowParts.value.month
-    ? appStore.transactionSummary.total_expense
+  appStore.currentMonthSummary.year === nowParts.value.year &&
+  appStore.currentMonthSummary.month === nowParts.value.month
+    ? appStore.currentMonthSummary.total_expense
     : (currentMonthPoint.value?.expense ?? 0),
 )
 const monthIncomeCents = computed(() =>
-  appStore.selectedLedgerYear === nowParts.value.year && appStore.selectedLedgerMonth === nowParts.value.month
-    ? appStore.transactionSummary.total_income
+  appStore.currentMonthSummary.year === nowParts.value.year &&
+  appStore.currentMonthSummary.month === nowParts.value.month
+    ? appStore.currentMonthSummary.total_income
     : (currentMonthPoint.value?.income ?? 0),
 )
 const monthBalanceCents = computed(() => monthIncomeCents.value - monthExpenseCents.value)
@@ -163,7 +168,7 @@ const foreignMonthBreakdown = computed(() =>
 )
 
 const donutItems = computed(() => {
-  const map = appStore.transactionSummary.category_breakdown ?? {}
+  const map = appStore.currentMonthSummary.category_breakdown ?? {}
   const total = monthExpenseCents.value
   if (total <= 0) return []
   return Object.entries(map)

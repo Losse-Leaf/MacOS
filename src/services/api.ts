@@ -116,6 +116,55 @@ function buildApiUrl(base: string, path: string, query?: Record<string, string |
   return pairs.length > 0 ? `${normalizedBase}${normalizedPath}?${pairs.join('&')}` : `${normalizedBase}${normalizedPath}`
 }
 
+const REQUEST_TIMEOUT_MS = 25_000
+const UPLOAD_TIMEOUT_MS = 120_000
+
+function linkAbortSignals(signals: AbortSignal[]): { signal: AbortSignal; cleanup: () => void } {
+  const anyFn = (AbortSignal as unknown as { any?: (s: AbortSignal[]) => AbortSignal }).any
+  if (typeof anyFn === 'function') {
+    return { signal: anyFn.call(AbortSignal, signals), cleanup: () => {} }
+  }
+  const controller = new AbortController()
+  const onAbort = () => controller.abort()
+  const attached: AbortSignal[] = []
+  for (const s of signals) {
+    if (s.aborted) {
+      controller.abort()
+      break
+    }
+    s.addEventListener('abort', onAbort, { once: true })
+    attached.push(s)
+  }
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      for (const s of attached) {
+        s.removeEventListener('abort', onAbort)
+      }
+    },
+  }
+}
+
+export function deriveSyncCursor(
+  headerCursor: string | null | undefined,
+  items: { updated_at?: string | null; deleted_at?: string | null }[],
+): string | null {
+  if (headerCursor && headerCursor.trim()) {
+    return headerCursor.trim()
+  }
+  let maxMs = 0
+  for (const item of items) {
+    for (const raw of [item.updated_at, item.deleted_at]) {
+      if (!raw) continue
+      const ms = Date.parse(raw)
+      if (Number.isFinite(ms) && ms > maxMs) {
+        maxMs = ms
+      }
+    }
+  }
+  return maxMs > 0 ? new Date(maxMs).toISOString() : null
+}
+
 export class ApiClient {
   private hubUrl = DEFAULT_HUB_URL
   private token = ''
@@ -133,15 +182,17 @@ export class ApiClient {
     return this.hubUrl
   }
 
-  private async request<T>(
+  private async requestWithHeaders<T>(
     path: string,
     options: {
       method?: string
       query?: Record<string, string | number | boolean | undefined | null>
       body?: unknown
       skipAuthHeader?: boolean
+      signal?: AbortSignal
+      timeoutMs?: number
     } = {},
-  ): Promise<T> {
+  ): Promise<{ data: T; headers: Headers }> {
     const url = buildApiUrl(this.hubUrl, path, options.query)
     const headers: Record<string, string> = {}
     if (options.body !== undefined) {
@@ -152,50 +203,82 @@ export class ApiClient {
       headers['X-Device-Token'] = this.token
     }
 
+    const timeoutController = new AbortController()
+    const timer = setTimeout(() => timeoutController.abort(), options.timeoutMs ?? REQUEST_TIMEOUT_MS)
+    const linked = options.signal
+      ? linkAbortSignals([options.signal, timeoutController.signal])
+      : { signal: timeoutController.signal, cleanup: () => {} }
+
     let response: Response
     try {
       response = await fetch(url, {
         method: options.method ?? 'GET',
         headers,
         body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+        signal: linked.signal,
       })
-    } catch (err) {
-      throw new ApiError(err instanceof Error ? err.message : '网络连接异常')
-    }
 
-    if (response.status === 401) {
-      let msg = '设备凭据未授权或已失效，请重新登录'
+      if (response.status === 401) {
+        let msg = '设备凭据未授权或已失效，请重新登录'
+        try {
+          const env = (await response.json()) as APIEnvelope<unknown>
+          if (env?.message) msg = env.message
+        } catch {
+          // ignore parse failure
+        }
+        if (!options.skipAuthHeader) {
+          this.onUnauthorized?.()
+        }
+        throw new ApiError(msg, 401, 401)
+      }
+
+      let envelope: APIEnvelope<T>
       try {
-        const env = (await response.json()) as APIEnvelope<unknown>
-        if (env?.message) msg = env.message
+        envelope = (await response.json()) as APIEnvelope<T>
       } catch {
-        // ignore parse failure
+        if (!response.ok) {
+          throw new ApiError(`请求失败 (HTTP ${response.status})`, response.status, response.status)
+        }
+        throw new ApiError('响应数据解析失败', response.status, 0)
       }
-      if (!options.skipAuthHeader) {
-        this.onUnauthorized?.()
+
+      if (!response.ok || envelope.code >= 400 || envelope.data === null || envelope.data === undefined) {
+        throw new ApiError(
+          envelope.message || `请求失败 (HTTP ${response.status})`,
+          response.status,
+          envelope.code ?? response.status,
+        )
       }
-      throw new ApiError(msg, 401, 401)
-    }
 
-    let envelope: APIEnvelope<T>
-    try {
-      envelope = (await response.json()) as APIEnvelope<T>
-    } catch {
-      if (!response.ok) {
-        throw new ApiError(`请求失败 (HTTP ${response.status})`, response.status, response.status)
+      return { data: envelope.data, headers: response.headers }
+    } catch (err) {
+      if (err instanceof ApiError) throw err
+      if ((err as { name?: string })?.name === 'AbortError') {
+        if (options.signal?.aborted) {
+          throw new ApiError('请求已取消')
+        }
+        throw new ApiError('请求超时，请检查网络连接')
       }
-      throw new ApiError('响应数据解析失败', response.status, 0)
+      throw new ApiError(err instanceof Error ? err.message : '网络连接异常')
+    } finally {
+      clearTimeout(timer)
+      linked.cleanup()
     }
+  }
 
-    if (!response.ok || envelope.code >= 400 || envelope.data === null || envelope.data === undefined) {
-      throw new ApiError(
-        envelope.message || `请求失败 (HTTP ${response.status})`,
-        response.status,
-        envelope.code ?? response.status,
-      )
-    }
-
-    return envelope.data
+  private async request<T>(
+    path: string,
+    options: {
+      method?: string
+      query?: Record<string, string | number | boolean | undefined | null>
+      body?: unknown
+      skipAuthHeader?: boolean
+      signal?: AbortSignal
+      timeoutMs?: number
+    } = {},
+  ): Promise<T> {
+    const res = await this.requestWithHeaders<T>(path, options)
+    return res.data
   }
 
   fetchSystemStatus(): Promise<SystemStatus> {
@@ -329,26 +412,45 @@ export class ApiClient {
     return this.request('/api/v1/entries/on-this-day')
   }
 
-  searchGlobalArchive(query: string, limit = 25): Promise<GlobalSearchResponse> {
-    return this.request('/api/v1/search', { query: { q: query, limit } })
+  searchGlobalArchive(query: string, limit = 25, signal?: AbortSignal): Promise<GlobalSearchResponse> {
+    return this.request('/api/v1/search', { query: { q: query, limit }, signal })
   }
 
   fetchEntriesPage(page = 1, pageSize = 50): Promise<EntriesListResponse> {
     return this.request('/api/v1/entries', { query: { page, page_size: pageSize } })
   }
 
-  async fetchAllEntries(): Promise<LifeEntry[]> {
+  async fetchEntriesSync(since?: string): Promise<{ items: LifeEntry[]; cursor: string | null }> {
     const collected: LifeEntry[] = []
     let page = 1
     const pageSize = 50
+    let headerCursor: string | null = null
     while (page <= 40) {
-      const resp = await this.fetchEntriesPage(page, pageSize)
+      const { data: resp, headers } = await this.requestWithHeaders<EntriesListResponse>('/api/v1/entries', {
+        query: {
+          page,
+          page_size: pageSize,
+          since: since || undefined,
+          include_deleted: since ? 'true' : undefined,
+        },
+      })
+      if (page === 1) {
+        headerCursor = headers.get('X-Sync-Cursor')
+      }
       const list = resp.entries ?? []
       collected.push(...list)
       if (collected.length >= resp.total || list.length < pageSize) break
       page++
     }
-    return collected
+    return {
+      items: collected,
+      cursor: deriveSyncCursor(headerCursor, collected),
+    }
+  }
+
+  async fetchAllEntries(): Promise<LifeEntry[]> {
+    const res = await this.fetchEntriesSync()
+    return res.items
   }
 
   fetchEntry(id: number): Promise<LifeEntry> {
@@ -367,23 +469,40 @@ export class ApiClient {
     await this.request(`/api/v1/entries/${id}`, { method: 'DELETE' })
   }
 
-  async fetchAllTransactions(): Promise<Transaction[]> {
+  async fetchTransactionsSync(since?: string): Promise<{ items: Transaction[]; cursor: string | null }> {
     const collected: Transaction[] = []
     let offset = 0
     const limit = 200
+    let headerCursor: string | null = null
     while (offset <= 10_000) {
-      const batch = await this.request<Transaction[]>('/api/v1/transactions', {
-        query: { limit, offset },
+      const { data: batch, headers } = await this.requestWithHeaders<Transaction[]>('/api/v1/transactions', {
+        query: {
+          limit,
+          offset,
+          since: since || undefined,
+          include_deleted: since ? 'true' : undefined,
+        },
       })
+      if (offset === 0) {
+        headerCursor = headers.get('X-Sync-Cursor')
+      }
       collected.push(...batch)
       if (batch.length < limit) break
       offset += limit
     }
-    return collected
+    return {
+      items: collected,
+      cursor: deriveSyncCursor(headerCursor, collected),
+    }
   }
 
-  fetchTransactionSummary(year: number, month: number): Promise<TransactionSummary> {
-    return this.request('/api/v1/transactions/summary', { query: { year, month } })
+  async fetchAllTransactions(): Promise<Transaction[]> {
+    const res = await this.fetchTransactionsSync()
+    return res.items
+  }
+
+  fetchTransactionSummary(year: number, month: number, signal?: AbortSignal): Promise<TransactionSummary> {
+    return this.request('/api/v1/transactions/summary', { query: { year, month }, signal })
   }
 
   fetchExchangeRates(refresh = false): Promise<ExchangeRatesResponse> {
@@ -459,20 +578,37 @@ export class ApiClient {
     await this.request(`/api/v1/installment-plans/${planId}`, { method: 'DELETE' })
   }
 
-  async fetchAllWishes(): Promise<Wish[]> {
+  async fetchWishesSync(since?: string): Promise<{ items: Wish[]; cursor: string | null }> {
     const collected: Wish[] = []
     let page = 1
     const pageSize = 100
+    let headerCursor: string | null = null
     while (page <= 20) {
-      const resp = await this.request<WishesListResponse>('/api/v1/wishes', {
-        query: { page, page_size: pageSize },
+      const { data: resp, headers } = await this.requestWithHeaders<WishesListResponse>('/api/v1/wishes', {
+        query: {
+          page,
+          page_size: pageSize,
+          since: since || undefined,
+          include_deleted: since ? 'true' : undefined,
+        },
       })
+      if (page === 1) {
+        headerCursor = headers.get('X-Sync-Cursor')
+      }
       const list = resp.wishes ?? []
       collected.push(...list)
       if (collected.length >= resp.total || list.length < pageSize) break
       page++
     }
-    return collected
+    return {
+      items: collected,
+      cursor: deriveSyncCursor(headerCursor, collected),
+    }
+  }
+
+  async fetchAllWishes(): Promise<Wish[]> {
+    const res = await this.fetchWishesSync()
+    return res.items
   }
 
   createWish(payload: CreateWishPayload): Promise<Wish> {
@@ -491,6 +627,19 @@ export class ApiClient {
     await this.request(`/api/v1/wishes/${id}`, { method: 'DELETE' })
   }
 
+  async cleanupUploads(objectKeys: string[]): Promise<void> {
+    const clean = objectKeys.filter((k) => Boolean(k && k.trim()))
+    if (!clean.length) return
+    try {
+      await this.request('/api/v1/uploads/cleanup', {
+        method: 'POST',
+        body: { object_keys: clean },
+      })
+    } catch {
+      // ignore cleanup failure
+    }
+  }
+
   /**
    * 统一图片上传：优先走 R2 预签名直传（presign -> PUT -> complete），未开启 R2 时自动回退 multipart /files/upload
    */
@@ -506,17 +655,26 @@ export class ApiClient {
         },
       })
 
-      const putResp = await fetch(presigned.upload_url, {
-        method: 'PUT',
-        headers: { 'Content-Type': file.type || 'application/octet-stream' },
-        body: file,
-      })
+      const putTimeout = new AbortController()
+      const putTimer = setTimeout(() => putTimeout.abort(), UPLOAD_TIMEOUT_MS)
+      let putResp: Response
+      try {
+        putResp = await fetch(presigned.upload_url, {
+          method: 'PUT',
+          headers: { 'Content-Type': file.type || 'application/octet-stream' },
+          body: file,
+          signal: putTimeout.signal,
+        })
+      } finally {
+        clearTimeout(putTimer)
+      }
       if (!putResp.ok) {
         throw new ApiError(`对象存储直传失败 (${putResp.status})`, putResp.status)
       }
 
       return await this.request<Attachment>('/api/v1/uploads/complete', {
         method: 'POST',
+        timeoutMs: UPLOAD_TIMEOUT_MS,
         body: {
           upload_id: presigned.upload_id,
           object_key: presigned.object_key,
@@ -541,15 +699,20 @@ export class ApiClient {
         headers['X-Device-Token'] = this.token
       }
 
+      const uploadTimeout = new AbortController()
+      const uploadTimer = setTimeout(() => uploadTimeout.abort(), UPLOAD_TIMEOUT_MS)
       let resp: Response
       try {
         resp = await fetch(buildApiUrl(this.hubUrl, '/api/v1/files/upload'), {
           method: 'POST',
           headers,
           body: form,
+          signal: uploadTimeout.signal,
         })
       } catch (netErr) {
         throw new ApiError(netErr instanceof Error ? netErr.message : '网络连接异常')
+      } finally {
+        clearTimeout(uploadTimer)
       }
 
       if (resp.status === 401) {

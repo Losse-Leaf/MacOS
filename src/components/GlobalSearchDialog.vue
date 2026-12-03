@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import {
   BookOpen,
   CreditCard,
@@ -10,14 +10,13 @@ import {
   SunMoon,
   X,
 } from 'lucide-vue-next'
+import { useModalDialog } from '../composables/useModalDialog'
 import { api } from '../services/api'
 import { openExternalUrl } from '../services/credentials'
 import { appStore, selectEntry, selectSpace, setThemeMode, showToast } from '../stores/appStore'
 import type { LifeEntry, ThemeMode, Transaction, Wish } from '../types/api'
 import {
-  attachDialogLightDismiss,
   categoryColorVar,
-  closeDialogAnimated,
   compactListDate,
   deriveDisplayTitle,
   formatYuan,
@@ -43,7 +42,6 @@ const remoteWishes = ref<Wish[]>([])
 const isSearching = ref(false)
 const activeIndex = ref(0)
 
-let cleanupLightDismiss: (() => void) | null = null
 let timer: ReturnType<typeof setTimeout> | null = null
 
 const quickCommands: CommandAction[] = [
@@ -112,45 +110,60 @@ const filteredCommands = computed(() => {
   )
 })
 
-watch(
+const { closeModal, handleCancel } = useModalDialog(
+  dialogRef,
   () => appStore.showGlobalSearch,
-  (open) => {
-    const dlg = dialogRef.value
-    if (!dlg) return
-    if (open) {
+  () => {
+    if (timer) clearTimeout(timer)
+    globalSearchAbort?.abort()
+    appStore.showGlobalSearch = false
+  },
+  {
+    onOpen: () => {
       query.value = ''
       activeIndex.value = 0
       remoteEntries.value = []
       remoteWishes.value = []
-      if (!dlg.open) dlg.showModal()
-      cleanupLightDismiss?.()
-      cleanupLightDismiss = attachDialogLightDismiss(dlg, closeModal)
-    } else if (dlg.open) {
-      void closeDialogAnimated(dlg)
-    }
+    },
   },
 )
+
+let globalSearchSeq = 0
+let globalSearchAbort: AbortController | null = null
 
 watch(query, (val) => {
   activeIndex.value = 0
   if (timer) clearTimeout(timer)
+  globalSearchAbort?.abort()
+  globalSearchAbort = null
   const trimmed = val.trim()
+  remoteEntries.value = []
+  remoteWishes.value = []
   if (!trimmed) {
-    remoteEntries.value = []
-    remoteWishes.value = []
+    globalSearchSeq += 1
+    isSearching.value = false
     return
   }
   timer = setTimeout(async () => {
+    const seq = ++globalSearchSeq
+    const controller = new AbortController()
+    globalSearchAbort = controller
     isSearching.value = true
     try {
-      const res = await api.searchGlobalArchive(trimmed, 20)
-      remoteEntries.value = res.entries ?? []
-      remoteWishes.value = res.wishes ?? []
+      const res = await api.searchGlobalArchive(trimmed, 20, controller.signal)
+      if (seq === globalSearchSeq && !controller.signal.aborted) {
+        remoteEntries.value = res.entries ?? []
+        remoteWishes.value = res.wishes ?? []
+      }
     } catch {
-      remoteEntries.value = []
-      remoteWishes.value = []
+      if (seq === globalSearchSeq && !controller.signal.aborted) {
+        remoteEntries.value = []
+        remoteWishes.value = []
+      }
     } finally {
-      isSearching.value = false
+      if (seq === globalSearchSeq) {
+        isSearching.value = false
+      }
     }
   }, 150)
 })
@@ -186,24 +199,6 @@ const mergedWishes = computed(() => {
   const seen = new Set(local.map((w) => w.id))
   return [...local, ...remoteWishes.value.filter((w) => !seen.has(w.id))].slice(0, 8)
 })
-
-onBeforeUnmount(() => cleanupLightDismiss?.())
-
-function closeModal() {
-  const dlg = dialogRef.value
-  if (dlg?.open) {
-    void closeDialogAnimated(dlg).then(() => {
-      appStore.showGlobalSearch = false
-    })
-  } else {
-    appStore.showGlobalSearch = false
-  }
-}
-
-function handleCancel(e: Event) {
-  e.preventDefault()
-  closeModal()
-}
 
 function runCommand(cmd: CommandAction) {
   closeModal()

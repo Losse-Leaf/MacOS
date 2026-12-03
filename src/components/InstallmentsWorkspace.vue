@@ -3,7 +3,7 @@ import { computed, ref } from 'vue'
 import { CalendarClock, CheckCircle2, ChevronDown, ChevronRight, Layers, Plus, RotateCcw, Trash2 } from 'lucide-vue-next'
 import { useAnimatedNumber } from '../composables/useAnimatedNumber'
 import { api } from '../services/api'
-import { appStore, refreshAll, showToast } from '../stores/appStore'
+import { appStore, refreshInstallmentsDomain, showToast } from '../stores/appStore'
 import type { InstallmentPlanDetail, InstallmentPlanSummary } from '../types/api'
 import { buildInstallmentInsights } from '../utils/dashboardMetrics'
 import { categoryColorVar, compactListDate, formatYuan, parseYuanToCents } from '../utils/format'
@@ -104,7 +104,9 @@ async function loadDetail(planId: number) {
   } catch (err) {
     showToast(err instanceof Error ? err.message : '加载期次明细失败', true)
   } finally {
-    loadingDetailId.value = null
+    if (loadingDetailId.value === planId) {
+      loadingDetailId.value = null
+    }
   }
 }
 
@@ -114,7 +116,7 @@ async function payItem(planId: number, itemId: number) {
       pay_account: appStore.paymentMethods[0] || '银行卡',
     })
     showToast('已标记本期已还并自动生成还款流水')
-    await Promise.all([loadDetail(planId), refreshAll(true)])
+    await Promise.all([loadDetail(planId), refreshInstallmentsDomain(true)])
   } catch (err) {
     showToast(err instanceof Error ? err.message : '操作失败', true)
   }
@@ -124,7 +126,7 @@ async function unpayItem(planId: number, itemId: number) {
   try {
     await api.unpayInstallmentItem(itemId)
     showToast('已撤销本期还款状态')
-    await Promise.all([loadDetail(planId), refreshAll(true)])
+    await Promise.all([loadDetail(planId), refreshInstallmentsDomain(true)])
   } catch (err) {
     showToast(err instanceof Error ? err.message : '撤销失败', true)
   }
@@ -142,7 +144,7 @@ function settlePlan(plan: InstallmentPlanSummary) {
         pay_account: appStore.paymentMethods[0] || '银行卡',
       })
       showToast('分期计划已全部结清')
-      await Promise.all([loadDetail(plan.id), refreshAll(true)])
+      await Promise.all([loadDetail(plan.id), refreshInstallmentsDomain(true)])
     },
   }
 }
@@ -157,7 +159,7 @@ function deletePlan(plan: InstallmentPlanSummary) {
       await api.deleteInstallmentPlan(plan.id)
       if (expandedPlanId.value === plan.id) expandedPlanId.value = null
       showToast('已删除分期计划')
-      await refreshAll(true)
+      await refreshInstallmentsDomain(true)
     },
   }
 }
@@ -196,7 +198,7 @@ async function submitNewPlan() {
     newFeeText.value = '0'
     showCreateForm.value = false
     showToast('已创建分期还款计划')
-    await refreshAll(true)
+    await refreshInstallmentsDomain(true)
   } catch (err) {
     showToast(err instanceof Error ? err.message : '创建分期失败', true)
   } finally {

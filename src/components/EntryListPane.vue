@@ -58,23 +58,39 @@ const filterTabs = computed<{ id: JournalFilter; label: string }[]>(() => {
   return base
 })
 
+let searchSeq = 0
+let searchAbortController: AbortController | null = null
+
 function onSearchInput(val: string) {
   appStore.searchQuery = val
   if (searchDebounce) clearTimeout(searchDebounce)
+  searchAbortController?.abort()
+  searchAbortController = null
   const trimmed = val.trim()
   if (!trimmed) {
+    searchSeq += 1
     appStore.remoteSearchResult = null
     appStore.isSearchingRemote = false
     return
   }
   searchDebounce = setTimeout(async () => {
+    const seq = ++searchSeq
+    const controller = new AbortController()
+    searchAbortController = controller
     appStore.isSearchingRemote = true
     try {
-      appStore.remoteSearchResult = await api.searchGlobalArchive(trimmed, 25)
+      const res = await api.searchGlobalArchive(trimmed, 25, controller.signal)
+      if (seq === searchSeq && !controller.signal.aborted) {
+        appStore.remoteSearchResult = res
+      }
     } catch {
-      appStore.remoteSearchResult = null
+      if (seq === searchSeq && !controller.signal.aborted) {
+        appStore.remoteSearchResult = null
+      }
     } finally {
-      appStore.isSearchingRemote = false
+      if (seq === searchSeq) {
+        appStore.isSearchingRemote = false
+      }
     }
   }, 180)
 }
@@ -103,6 +119,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener('looseleaf-focus-filter', handleFocusEvent)
   if (searchDebounce) clearTimeout(searchDebounce)
+  searchAbortController?.abort()
 })
 </script>
 

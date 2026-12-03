@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { AlertTriangle, CheckCircle2, PanelLeftOpen, RefreshCw, X } from 'lucide-vue-next'
 import ConfirmDialog from './components/ConfirmDialog.vue'
 import GlobalSearchDialog from './components/GlobalSearchDialog.vue'
@@ -27,9 +27,127 @@ import {
   toggleSidebar,
   triggerPrimaryCreate,
 } from './stores/appStore'
+import { deriveDisplayTitle } from './utils/format'
 import { checkForAppUpdate, initUpdater } from './services/updater'
 
 const mainStageRef = ref<HTMLElement | null>(null)
+const tauriUnlisteners: Array<() => void> = []
+
+const windowTitle = computed(() => {
+  if (!appStore.isPaired) return '散页 · 配对中枢'
+  const suffix = !appStore.isOnline
+    ? ' · 离线'
+    : appStore.outboxQueue.length > 0
+      ? ` · 待同步 ${appStore.outboxQueue.length}`
+      : ''
+  if (appStore.activeSpace === 'journal') {
+    const selected = appStore.entries.find((e) => e.id === appStore.selectedEntryId)
+    if (selected) {
+      return `散页 · ${deriveDisplayTitle(selected)}${suffix}`
+    }
+    return `散页 · 生命流${suffix}`
+  }
+  const spaceLabelMap: Record<string, string> = {
+    overview: '概览',
+    ledger: '账单',
+    wishlist: '心愿',
+    settings: '设置',
+  }
+  return `散页 · ${spaceLabelMap[appStore.activeSpace] ?? 'Loose-Leaf'}${suffix}`
+})
+
+watch(
+  windowTitle,
+  (title) => {
+    if (typeof document !== 'undefined') {
+      document.title = title
+    }
+    if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+      void import('@tauri-apps/api/window')
+        .then(({ getCurrentWindow }) => getCurrentWindow().setTitle(title))
+        .catch(() => {})
+    }
+  },
+  { immediate: true },
+)
+
+async function handleCloseWindowAction() {
+  const openDialogs = document.querySelectorAll('dialog[open]')
+  const topDialog = openDialogs[openDialogs.length - 1]
+  if (topDialog instanceof HTMLDialogElement) {
+    topDialog.dispatchEvent(new Event('cancel', { cancelable: true }))
+    return
+  }
+  if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+    try {
+      const { getCurrentWindow } = await import('@tauri-apps/api/window')
+      await getCurrentWindow().close()
+    } catch {
+      // ignore close failure outside desktop host
+    }
+  }
+}
+
+function handleNativeMenuAction(action: string) {
+  if (!appStore.isPaired && action !== 'close-window') return
+  switch (action) {
+    case 'open-settings':
+    case 'space-settings':
+      selectSpace('settings')
+      break
+    case 'new-entry':
+      appStore.showNewEntryModal = true
+      break
+    case 'sync-now':
+      void refreshAll(false)
+      break
+    case 'close-window':
+      void handleCloseWindowAction()
+      break
+    case 'space-overview':
+      selectSpace('overview')
+      break
+    case 'space-stream':
+      selectSpace('journal')
+      break
+    case 'space-ledger':
+      selectSpace('ledger')
+      break
+    case 'space-wishes':
+      selectSpace('wishlist')
+      break
+    case 'open-search':
+      appStore.showGlobalSearch = true
+      break
+    case 'toggle-sidebar':
+      toggleSidebar()
+      break
+  }
+}
+
+async function initTauriShellListeners() {
+  if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return
+  try {
+    const { listen } = await import('@tauri-apps/api/event')
+    const unlistenMenu = await listen<string>('menu-action', (event) => {
+      if (typeof event.payload === 'string') {
+        handleNativeMenuAction(event.payload)
+      }
+    })
+    const unlistenQuickCapture = await listen('open-quick-capture', () => {
+      if (!appStore.isPaired) return
+      appStore.showNewEntryModal = true
+    })
+    const unlistenQuickLedger = await listen('open-quick-ledger', () => {
+      if (!appStore.isPaired) return
+      selectSpace('ledger', { ledgerTab: 'transactions' })
+      appStore.transactionModal = { open: true, editing: null }
+    })
+    tauriUnlisteners.push(unlistenMenu, unlistenQuickCapture, unlistenQuickLedger)
+  } catch {
+    // ignore listener error in preview
+  }
+}
 
 function isTypingTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false
@@ -132,6 +250,7 @@ onMounted(() => {
   })
   void bootstrapApp()
   void initUpdater().then(() => checkForAppUpdate(false))
+  void initTauriShellListeners()
   window.addEventListener('keydown', handleGlobalKeydown)
   window.addEventListener('focus', handleWindowFocus)
   document.addEventListener('visibilitychange', handleVisibilityRefresh)
@@ -139,6 +258,10 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   setWorkspaceFocusHandler(null)
+  while (tauriUnlisteners.length > 0) {
+    const fn = tauriUnlisteners.pop()
+    fn?.()
+  }
   window.removeEventListener('keydown', handleGlobalKeydown)
   window.removeEventListener('focus', handleWindowFocus)
   document.removeEventListener('visibilitychange', handleVisibilityRefresh)

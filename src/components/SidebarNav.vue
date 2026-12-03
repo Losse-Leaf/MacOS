@@ -17,6 +17,7 @@ import {
 import {
   activeInstallmentsCount,
   appStore,
+  flushOutbox,
   selectSpace,
   setThemeMode,
   toggleSidebar,
@@ -29,6 +30,7 @@ import { updaterState } from '../services/updater'
 import { beijingDateParts, formatEditorialDateBadge, formatYuan, VESPER_SPACE_URL } from '../utils/format'
 
 const todayStamp = computed(() => {
+  void appStore.clockTick
   const parts = beijingDateParts()
   const badge = formatEditorialDateBadge(new Date().toISOString())
   return `${badge.monthShort} ${String(parts.day).padStart(2, '0')} · ${parts.year}`
@@ -45,8 +47,8 @@ const siteBrandTitle = computed(() => {
 })
 
 const monthlySpendRatioPct = computed(() => {
-  const inc = appStore.transactionSummary.total_income
-  const exp = appStore.transactionSummary.total_expense
+  const inc = appStore.currentMonthSummary.total_income
+  const exp = appStore.currentMonthSummary.total_expense
   if (exp <= 0) return 0
   if (inc <= 0) return 100
   return Math.min(100, Math.round((exp / inc) * 100))
@@ -192,6 +194,39 @@ function themeLabel(mode: ThemeMode): string {
       <ExternalLink class="w-3.5 h-3.5 text-[var(--ink-muted)] group-hover:text-[var(--accent-warm)] group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform shrink-0" />
     </button>
 
+    <!-- 离线/待同步 Outbox 状态条 -->
+    <button
+      v-if="!appStore.isOnline || appStore.outboxQueue.length > 0"
+      type="button"
+      class="mt-2 px-3 py-2 rounded-xl bg-[var(--accent-warm-soft)]/70 border border-[var(--accent-warm)]/30 text-left flex items-center justify-between gap-2 text-[11.5px] cursor-pointer hover:bg-[var(--accent-warm-soft)] transition-colors"
+      :title="appStore.outboxQueue.some((e) => e.lastError) ? '部分离线暂存同步失败，点击重试' : '点击立即同步离线暂存记录'"
+      @click="flushOutbox()"
+    >
+      <div class="min-w-0 flex items-center gap-2">
+        <span
+          class="w-2 h-2 rounded-full shrink-0"
+          :class="
+            appStore.isFlushingOutbox
+              ? 'bg-[var(--accent-warm)] animate-pulse'
+              : appStore.outboxQueue.some((e) => e.lastError)
+                ? 'bg-red-600'
+                : 'bg-[var(--accent-warm)]'
+          "
+        />
+        <span class="truncate text-[var(--ink-primary)] font-medium">
+          <template v-if="!appStore.isOnline">
+            离线模式{{ appStore.outboxQueue.length > 0 ? ` · ${appStore.outboxQueue.length} 待上传` : '' }}
+          </template>
+          <template v-else-if="appStore.isFlushingOutbox">
+            正在同步 {{ appStore.outboxQueue.length }} 条…
+          </template>
+          <template v-else>
+            {{ appStore.outboxQueue.length }} 条待上传 · 点击重试
+          </template>
+        </span>
+      </div>
+    </button>
+
     <!-- 本月实时支出微卡 -->
     <button
       type="button"
@@ -199,16 +234,16 @@ function themeLabel(mode: ThemeMode): string {
       @click="selectSpace('ledger')"
     >
       <div class="flex items-center justify-between text-[10.5px] text-[var(--ink-muted)]">
-        <span>{{ appStore.selectedLedgerMonth }}月累计支出</span>
-        <span class="font-mono-tabular">结余 {{ formatYuan(appStore.transactionSummary.balance, false) }}</span>
+        <span>{{ appStore.currentMonthSummary.month }}月累计支出</span>
+        <span class="font-mono-tabular">结余 {{ formatYuan(appStore.currentMonthSummary.balance, false) }}</span>
       </div>
       <div class="font-mono-tabular text-[14.5px] font-semibold text-[var(--ink-primary)] mt-0.5">
-        {{ formatYuan(appStore.transactionSummary.total_expense) }}
+        {{ formatYuan(appStore.currentMonthSummary.total_expense) }}
       </div>
       <div class="mt-1.5 h-1 w-full rounded-full bg-[var(--paper-elevated)] overflow-hidden">
         <div
           class="h-full rounded-full transition-[width] duration-500"
-          :class="appStore.transactionSummary.balance >= 0 ? 'bg-[var(--accent-moss)]' : 'bg-[var(--accent-warm)]'"
+          :class="appStore.currentMonthSummary.balance >= 0 ? 'bg-[var(--accent-moss)]' : 'bg-[var(--accent-warm)]'"
           :style="{ width: `${monthlySpendRatioPct}%` }"
         />
       </div>

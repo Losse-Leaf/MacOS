@@ -10,6 +10,7 @@ import {
   hasDistinctTitle,
   inferQuickLedgerCategory,
   normalizeCategory,
+  parseOccurredDate,
   parseQuickLedgerInput,
   parseYuanToCents,
   toBackendCategory,
@@ -218,5 +219,21 @@ describe('format utilities', () => {
     // 收入规则
     expect(inferQuickLedgerCategory('约稿设计费', 'income', fullIncomes)).toBe('副业')
     expect(inferQuickLedgerCategory('年终奖金', 'income', fullIncomes)).toBe('工资')
+  })
+
+  it('strictly validates parseYuanToCents and caches parseOccurredDate results', () => {
+    expect(parseYuanToCents('42.5')).toBe(4250)
+    expect(parseYuanToCents('0.01')).toBe(1)
+    expect(parseYuanToCents('0')).toBe(0)
+    expect(parseYuanToCents('12.345')).toBeNull()
+    expect(parseYuanToCents('1e3')).toBeNull()
+    expect(parseYuanToCents('-10')).toBe(-1000)
+    expect(parseYuanToCents('-10.555')).toBeNull()
+    expect(parseYuanToCents('9999999999999999')).toBeNull()
+
+    const first = parseOccurredDate('2026-12-01T14:20:00+08:00')
+    const second = parseOccurredDate('2026-12-01T14:20:00+08:00')
+    expect(first).toBe(second)
+    expect(first.dateKey).toBe('2026-12-01')
   })
 })

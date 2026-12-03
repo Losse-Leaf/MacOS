@@ -1,98 +1,31 @@
-# Loose-Leaf (活页集) · macOS Native Workstation
+# Loose-Leaf (活页集) · macOS 桌面端
 
 > **生活档案工作台与灵感捕捉器 (The Life Archive & Quick Capture Station)**  
-> 活页集 (`Loose-Leaf`) 的原生 macOS 桌面客户端，基于 `SwiftUI + AppKit` 构建。
-
----
-
-## 安装与更新 (Installation & Updates)
-
-> 本客户端为开源纯原生 macOS 应用程序（arm64 Apple Silicon）。由于未签发收费的 Apple Developer ID 证书，macOS Gatekeeper 安全机制会对从网络下载的应用触发隔离拦截。推荐以下两种最便捷的安装与使用方式：
-
-### 方式一：终端一行命令极速安装与更新（推荐，3 秒全自动）
-
-打开 Mac「终端」（Terminal），粘贴运行以下命令并回车：
-
-```bash
-/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Losse-Leaf/MacOS/main/install.sh)"
-```
-
-- **全自动流程**：自动从 GitHub Releases 拉取最新版本 → 校验下载包 SHA256 → 下载解压 → 原子替换 `/Applications` 中的旧版本 → 自动启动应用。
-- **更新应用**：日后需要更新时也只需再次运行此命令，几秒自动无缝升级至最新版本。
-- **安全说明**：脚本**不会**剥离 macOS 的隔离属性（`xattr -cr`）——那是系统安全机制的一部分，不应由安装脚本绕过。首次打开时若提示「无法验证开发者」，请按下方「方式二」的第 3 步在「系统设置 → 隐私与安全性」中点击「仍要打开」（仅需一次）。
-
----
-
-### 方式二：手动下载安装（纯图形界面，免终端）
-
-如果习惯通过浏览器直接下载使用：
-
-1. 前往 [GitHub Releases](https://github.com/Losse-Leaf/MacOS/releases) 下载最新的 `LooseLeaf-*.zip` 压缩包并解压；
-2. 将解压出的 `LooseLeaf.app` 拖入 **「访达」→「应用程序」**（`/Applications`）文件夹；
-3. **首次打开系统安全放行流程**（仅需在首次打开时操作一次）：
-   - 双击打开若提示：“*无法打开 LooseLeaf.app，因为无法验证开发者*” 或 “*已损坏*”；
-   - 打开 Mac **「系统设置」**；
-   - 点击左侧 **「隐私与安全性」**；
-   - 滚动到页面下方 **「安全性」** 区域，会看到提示：“*已阻止使用 LooseLeaf.app，因为来自身份不明的开发者*”；
-   - 点击旁边的 **「仍要打开」** 按钮，验证指纹或输入开机密码即可永久正常打开使用。
-
-> 💡 **提示**：该放行操作仅需首次配置一次，后续双击打开、开机常驻均可直接使用。
+> 活页集 (`Loose-Leaf`) 的 macOS 桌面客户端，基于 **Tauri v2 + Vue 3 + TypeScript + Rust** 构建。
 
 ---
 
 ## 核心特性
 
-1. **纸张数字主义与暗房双模态 (`Paper & Darkroom`)**
-   - 严格遵循跨端语义色彩资产表 (`Assets.xcassets`)，零硬编码十六进制色值。
-   - **纸张模式 (Light)**：温润宣纸底色与宋刻衬线混排；**暗房模式 (Dark)**：炭黑底色与银盐文字，专为深夜修图与归档设计。
-   - 支持 `.film-frame` 相纸装裱画框与 `NoiseBackground` 纸张纹理。
+1. **纸张与暗房双模态 (`Paper & Darkroom`)**
+   - 与 Web 展厅对齐的语义 CSS 变量令牌与微噪点纸面质感，支持浅色纸本、暗房深色与跟随系统。
+   - 对话框与全局检索统一下沉 `useModalDialog`（Escape 关闭、`inert` 背景隔离、焦点回归与读屏无障碍标签）。
 
-2. **全局极速捕捉 (`MenuBarExtra` & 全局快捷键)**
-   - **全局呼出 (`⌘⇧L`)**：任意应用内呼出菜单栏捕捉面板（自动聚焦输入框，`⌘↩` 归档，`ESC` 收起），热键可在设置中录制修改。
-   - **双 Tab 捕捉**：面板内「极速记录 / 快速记账」切换；记账支持类 Spotlight 自然语言解析（如输入 `42.5 午餐手冲咖啡` 自动拆解为 `4250` 分、`餐饮` 分类与备注），记录支持 `#标签` 自动提取、多张照片拖拽、`⌘V` 截图直贴与任意历史时刻补记。
-   - **工作台快捷键**：主窗口 `⌘N` 撰写散页、`⌘R` 全量同步、`⌘K` 全局档案检索、`⌘F` 聚焦搜索、`⌘1`–`⌘6` 切换六大内容板块、`⌘,` 打开独立原生设置窗口（`⌥⌘1`–`⌥⌘3` 切换设置分页）、`⌘↑`/`⌘↓` 键盘流浏览、`⌘↩` 打开详情、`⌘W` 关闭当前弹层或当前窗口、`⌘Z` 撤销删除（编辑文本时自动回退为输入框原生撤销）。
-   - **原生双栏与独立设置架构**：主窗口采用原生 `NavigationSplitView` 双栏工作台，承载 6 大内容板块（时间流 / 柴米油盐 / 心愿清单 / 山川印谱 / 造物项目 / 主理人）；应用设置抽离为标准 macOS `Settings` 独立场景窗口（通用偏好 / 中枢与设备 / 关于活页）。
-   - **系统集成与隐私防线**：系统右键「服务」菜单「摘录到活页集」直送捕捉面板；公开散页支持 Spotlight 摘要索引与 Handoff 接力，**私密散页 (`is_private = true`) 严禁写入 Spotlight 索引或广播至 Handoff**；解除配对或收到 `401` 吊销时自动全清本机快照、相纸缓存、HTTP 缓存与系统索引。
+2. **原生桌面壳、托盘与快捷键 (`Tauri v2` + `desktop_shell.rs`)**
+   - 系统托盘常驻与全局快捷键 `⌘⇧L`（可在设置页录制修改），支持一键呼出/显隐工作台并直达极速记录。
+   - 原生应用菜单与工作台快捷键：`⌘N` 新建散页、`⌘K` 全局检索、`⌘1`–`⌘4` 切换板块（时间流 / 账本 / 心愿 / 主理人）、`⌘,` 打开设置、`⌘R` 刷新同步；支持 `looseleaf://entry/<id>` 与 `looseleaf://pair` 深链唤醒。
 
-3. **图文一体装裱流水线 (`Media Attachments`)**
-   - 新建散页与极速捕捉均支持从 Finder / 照片 App 拖拽、`⌘V` 粘贴截图、或选择文件添加照片。
-   - 原生 `ImageIO` 提取相机、镜头、光圈、快门、ISO 等 EXIF 元数据。
-   - 客户端无损缩放至 4K (`3840px`) 与 85% JPEG 编码，通过预签名 URL 直传 Cloudflare R2（本地开发未配置 R2 时自动回退至 `/api/v1/files/upload`）。
+3. **多币种整型账本与分期规划 (`Ledger & Installments`)**
+   - 金额统一以 `Int` **分 (`cents`)** 录入、换算与展示；支持多币种记账、实时汇率刷新与快捷自然语义记账（例如 `42.5 午餐咖啡`、`+5000 工资`）。
+   - 支持快捷记账栏与完整分期明细查看、筛选及账目/分期修改删除。
 
-4. **分位整数精度账本与联动装备库 (`Ledger & Gear`)**
-   - 所有金额均以 `Int64` **分 (`cents`)** 存储与传输，彻底杜绝浮点数精度漂移。
-   - 新增器物资产支持勾选 **`create_transaction = true`**，一键同步生成大额购置账单。
+4. **IndexedDB 离线快照、增量同步与 Outbox 合并队列**
+   - 启动优先从 `IndexedDB` 本地快照注水首屏，再通过 `?since=&include_deleted=true` + 120 秒回退窗口与 `X-Sync-Cursor` 游标增量拉取。
+   - 断网状态下的新增/编辑/删除与暂存相纸写入本地 Outbox，自动执行操作合并（如「新建 + 编辑」合并为单条 `PENDING_CREATE`），恢复联网后串行重放上云（含 401 自动清理与安全退出）。
 
-5. **离线发件箱与增量同步 (`SyncManager`)**
-   - 本地快照 (`archive_snapshot_v1.json`，`~/Library/Application Support/LooseLeaf/`) 冷启动直接渲染；写入做 0.35 秒合并，退出前强制落盘。快照损坏时会隔离备份并以只读警告提示，不会静默覆盖。
-   - 断网状态下新建的手稿与账单自动进入持久化 `Outbox` 发件箱，`NWPathMonitor` 探测网络恢复后自动重放上云（相片上传仍需联网）。
-
----
-
-## v1.6.1 稳定性修复（2026-10-20）
-
-- **修复启动即崩溃**：`Character("\(index + 7)")` 在配置板块第 4/5 项生成 `"10"`/`"11"`，触发运行时陷阱。快捷键改为显式数组，配置板块使用 `⌥⌘1`–`⌥⌘5`。
-- **修复添加图片崩溃**：macOS 27 下 `CGImageDestinationCreateWithData` + 压缩质量对部分带 ICC 配置的 JPEG 会在 `CFDataReplaceBytes` 触发 SIGTRAP。JPEG 编码改为先写临时文件再读回，47 张真实缓存图已验证全部通过。
-- **移除「银盐暗房」页面**：删除 `DarkroomDropZone` 及其侧栏、菜单、`⌘0` 入口；照片装裱仍保留在新建散页、编辑散页与极速捕捉中。
-- **编辑/删除失败不再静默**：保存失败保留弹窗并显示原因；删除失败不再提示「已删除」。
-- **修复新建项目/心愿/账目后界面不刷新**：提交后按领域重新拉取，而不是只刷新配置。
-- **修复拖拽超时仍会卡死**：`DropLoader.withTimeout` 不再用 TaskGroup 等待永不回调的 `NSItemProvider`。
-- **修复全局搜索旧结果覆盖新结果**：加入请求代号，只接受最新查询结果。
-
-详细设计与工程规范见 [`docs/macos.md`](https://github.com/Losse-Leaf/docs/blob/main/macos.md) 与总台账 [`docs/backlog.md`](https://github.com/Losse-Leaf/docs/blob/main/backlog.md)。
-
----
-
-## v1.6.0 变更摘要
-
-本次是一次覆盖**性能、数据完整性、原生化与可访问性**的深度优化批次（详见 [`docs/macos.md`](https://github.com/Losse-Leaf/docs/blob/main/macos.md)）：
-
-- **数据不再丢失**：快照引入 `schemaVersion` 与迁移链；写盘改为「版本号守卫的串行写」；关闭「系统突然终止」导致退出前未落盘的问题；Outbox 增加死信上限；凭据改为持锁读取 + 先设权限再原子替换。
-- **主线程不再被阻塞**：选图、热更新校验、剪贴板读取、拖拽落盘全部移出主线程；冷启动改为后台解码 + 注水，首屏不再白屏。
-- **并发与编译门禁**：`swift build -c release -Xswiftc -warnings-as-errors` 零警告零错误。
-- **原生化**：引入 macOS 原生 `NavigationSplitView` 双栏工作台、独立 `Settings` 场景（`⌘,`）与统一模态通道；新增多实例「散页详情」独立窗口（深链与 Spotlight 命中直达）；支持接力（Handoff）、窗口尺寸记忆、Dock 常驻、登录启动与系统通知。
-- **可访问性**：支持动态字体与「减弱动态效果 / 减少透明度 / 不靠颜色区分」；补齐 VoiceOver 标签、键盘导航与焦点环；命中区统一不小于 28pt；全部语义色对 `ArchivePaper` 与 `ArchiveSubtle` 均达 WCAG AA (`≥ 4.5:1`) 对比度。
-- **工程质量**：巨型视图文件按职责模块化拆分；单元测试套件全量覆盖核心契约（离线同步、分期尾差、隐私防线、位图缓存、SHA256 签名校验与 UI 性能基准）。
+5. **安全凭据持久化与原子自更新**
+   - 设备凭证持久化于本地应用目录受限文件（POSIX `0600` 权限，独立 `singleflight` 并发防重放锁与过期媒体链接批量换签）。
+   - 应用内更新器严格校验官方 GitHub Release URL 与 SHA-256 摘要，下载验证后通过原子替换脚本完成升级与自动回滚。
 
 ---
 
@@ -100,53 +33,47 @@
 
 ```text
 mac/
-├── Package.swift                      # Swift Package Manager 构建与测试工程
-├── LooseLeaf.xcodeproj/               # Xcode 原生工程配置
-├── LooseLeaf/
-│   ├── App/
-│   │   ├── LooseLeafApp.swift         # @main 入口、MenuBarExtra、主窗口与菜单快捷键
-│   │   ├── AppDelegate.swift          # 全局热键监听、浮动 NSPanel、URL Scheme 与系统服务
-│   │   └── AppState.swift             # 跨窗口 UI 导航与模态框状态中心
-│   ├── Models/
-│   │   ├── EntryModel.swift           # LifeEntry / Attachment / GlobalStats 模型
-│   │   ├── TransactionModel.swift     # Transaction (Int64 分) / GearItem / 信用渠道模型
-│   │   └── ProfileModel.swift         # CuratorProfile / Wish / Footprint / 配对鉴权模型
-│   ├── Services/
-│   │   ├── APIClient.swift            # Async/Await 网络客户端（Bearer / X-Device-Token / ETag）
-│   │   ├── CredentialStore.swift      # 本机受保护凭据档案 (0600，免签场景替代 Keychain)
-│   │   ├── SyncManager.swift          # 增量同步、本地快照与 Offline Outbox 队列
-│   │   ├── Pagination.swift           # 统一分页拉取（页大小 / 最大页数保险丝）
-│   │   ├── ImageProcessor.swift       # ImageIO EXIF 解析与 4K JPEG 压缩
-│   │   ├── R2DirectUploader.swift     # R2 预签名 PUT 直传与本地回退上传器
-│   │   └── FormatUtils.swift          # Int64 分转换、UTC+8 北京时间解析与自然语言记账解析
-│   └── Views/
-│       ├── MenuBar/                   # QuickCaptureView & QuickLedgerView（跨窗口共享草稿与相纸上传）
-│       ├── Main/                      # StreamView (NavigationSplitView) / LedgerAssetsView / WishlistView / SettingsView
-│       │   ├── EntryModal/            # NewEntryModal / EntryMediaState / 表单子模块
-│       │   ├── LedgerSheets/          # LedgerComposerCard / EditTransactionSheet / CreditChannelInstallmentSection
-│       │   ├── Wishes/                # WishCards / WishSheets
-│       │   ├── Settings/              # PreferencesSettingsView / HubDevicesSettingsView / AboutSettingsView / SettingsCardComponents
-│       │   └── Stream/                # TimelineEntryCardView / StreamEntryDetailView / EditEntrySheetView / EditorialLightboxView / WorkbenchSidebar
-│       └── Components/                # FilmFrameView / LifeCalendarChartView / PaperKit / PaperButtons / PaperCityPicker / PaperDateTimePicker / SpectrumBar
-│   └── Resources/
-│       ├── Assets.xcassets/           # 跨端统一语义色板与图标资产
-└── LooseLeafTests/                    # XCTest 单元测试套件
+├── package.json                  # 前端依赖与 Vitest / Vite 构建脚本
+├── src/
+│   ├── App.vue                   # 桌面端三栏主工作壳与快捷键总控
+│   ├── stores/appStore.ts        # 全局响应式状态、增量同步与 Outbox 冲刷中枢
+│   ├── services/
+│   │   ├── api.ts                # REST v1 客户端（AbortSignal 链接、401 处理、上传清理）
+│   │   ├── offlineStore.ts       # IndexedDB 快照读写、Outbox 队列合并与状态持久化
+│   │   ├── credentials.ts        # Tauri 命令桥接与浏览器预览凭据读写
+│   │   └── updater.ts            # Release 检测与安全更新状态管理
+│   ├── composables/              # useModalDialog 等桌面端无障碍弹窗复用原语
+│   ├── components/               # Timeline / Ledger / Wishlist / Curator / Settings / Modals
+│   └── utils/                    # 严格人民币分解析、UTC+8 记忆化日期解析、汇率与看板聚合
+├── src-tauri/
+│   ├── tauri.conf.json           # Tauri v2 窗口、图标、app/dmg 打包与 CSP 配置
+│   ├── capabilities/default.json # 最小权限 capability（深链、通知、托盘、快捷键等）
+│   └── src/
+│       ├── lib.rs                # 0600 凭据存储、SHA-256 校验、原子更新与 Rust 单测
+│       └── desktop_shell.rs      # 原生菜单、托盘菜单与工作台导航事件桥接
+└── .github/workflows/            # CI（Vitest + Build + Clippy -D warnings + Cargo Test）与发布流水线
 ```
 
 ---
 
-## 构建与运行
-
-### 命令行构建与测试 (SwiftPM)
+## 本地开发与验证
 
 ```bash
 cd mac
-swift build
-swift test
+npm install
+
+# 运行前端单元测试（Vitest）与 TypeScript/Vite 构建
+npm test
+npm run build
+
+# 运行 Rust 静态检查（零警告门禁）与单元测试
+cd src-tauri
+cargo clippy --all-targets -- -D warnings
+cargo test
+
+# 启动桌面端开发模式
+cd ..
+npm run tauri dev
 ```
 
-### 使用 Xcode 打开
-
-```bash
-open LooseLeaf.xcodeproj
-```
+详细工程规范参见 [`docs/macos.md`](https://github.com/Losse-Leaf/docs/blob/main/macos.md) 与 [`docs/backlog.md`](https://github.com/Losse-Leaf/docs/blob/main/backlog.md)。

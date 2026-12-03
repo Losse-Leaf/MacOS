@@ -2,8 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { Calendar, CheckCircle2, Edit3, Plus, RefreshCw, Search, Sparkles, Trash2, X } from 'lucide-vue-next'
 import { useAnimatedNumber } from '../composables/useAnimatedNumber'
-import { api } from '../services/api'
-import { appStore, mediaUrl, refreshAll, showToast, wantingWishesCount } from '../stores/appStore'
+import { appStore, deleteWishOfflineAware, mediaUrl, refreshAll, showToast, wantingWishesCount } from '../stores/appStore'
 import type { Wish } from '../types/api'
 import { buildWishlistInsights, computeTargetDaysDelta } from '../utils/dashboardMetrics'
 import { formatYuan } from '../utils/format'
@@ -22,18 +21,29 @@ const fulfilledCount = computed(
   () => appStore.wishes.filter((w) => w.status === 'fulfilled' || w.status === 'relinquished').length,
 )
 
-function wishTargetDelta(wish: Wish) {
-  if (wish.status === 'fulfilled' || wish.status === 'relinquished') return null
-  return computeTargetDaysDelta(wish.target_date)
-}
-
-function wishCostDelta(wish: Wish): { text: string; isSaving: boolean } | null {
-  if (wish.status !== 'fulfilled' || wish.budget <= 0 || wish.actual_cost <= 0) return null
-  const diff = wish.budget - wish.actual_cost
-  if (diff === 0) return null
-  if (diff > 0) return { text: `省 ${formatYuan(diff, false)}`, isSaving: true }
-  return { text: `超 ${formatYuan(Math.abs(diff), false)}`, isSaving: false }
-}
+const wishMetaById = computed(() => {
+  const map = new Map<
+    number,
+    {
+      targetDelta: ReturnType<typeof computeTargetDaysDelta>
+      costDelta: { text: string; isSaving: boolean } | null
+    }
+  >()
+  for (const w of appStore.wishes) {
+    const targetDelta =
+      w.status === 'fulfilled' || w.status === 'relinquished'
+        ? null
+        : computeTargetDaysDelta(w.target_date)
+    let costDelta: { text: string; isSaving: boolean } | null = null
+    if (w.status === 'fulfilled' && w.budget > 0 && w.actual_cost > 0) {
+      const diff = w.budget - w.actual_cost
+      if (diff > 0) costDelta = { text: `省 ${formatYuan(diff, false)}`, isSaving: true }
+      else if (diff < 0) costDelta = { text: `超 ${formatYuan(Math.abs(diff), false)}`, isSaving: false }
+    }
+    map.set(w.id, { targetDelta, costDelta })
+  }
+  return map
+})
 
 const filteredWishes = computed(() => {
   const q = appStore.searchQuery.trim().toLowerCase()
@@ -70,10 +80,8 @@ function askDeleteWish(wish: Wish) {
     confirmText: '确认移除',
     danger: true,
     onConfirm: async () => {
-      await api.deleteWish(wish.id)
-      appStore.wishes = appStore.wishes.filter((x) => x.id !== wish.id)
-      showToast('已移除心愿')
-      void refreshAll(true)
+      const res = await deleteWishOfflineAware(wish)
+      showToast(res.queued ? '已离线删除，恢复网络后同步' : '已移除心愿')
     },
   }
 }
@@ -349,10 +357,8 @@ onBeforeUnmount(() => window.removeEventListener('looseleaf-focus-filter', handl
         </button>
       </div>
 
-      <TransitionGroup
+      <div
         v-else
-        name="card-choreo"
-        tag="div"
         class="relative max-w-[1120px] mx-auto grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 pb-10"
       >
         <article
@@ -392,15 +398,15 @@ onBeforeUnmount(() => window.removeEventListener('looseleaf-focus-filter', handl
                   {{ statusLabel(wish.status) }}
                 </span>
                 <span
-                  v-if="wishTargetDelta(wish)"
+                  v-if="wishMetaById.get(wish.id)?.targetDelta"
                   class="px-2 py-0.5 rounded-full font-mono-tabular text-[10.5px]"
                   :class="
-                    wishTargetDelta(wish)!.isOverdue
+                    wishMetaById.get(wish.id)!.targetDelta!.isOverdue
                       ? 'bg-[var(--accent-warm-soft)] text-[var(--accent-warm)]'
                       : 'bg-[var(--paper-subtle)] text-[var(--ink-muted)]'
                   "
                 >
-                  {{ wishTargetDelta(wish)!.label }}
+                  {{ wishMetaById.get(wish.id)!.targetDelta!.label }}
                 </span>
               </div>
 
@@ -442,11 +448,11 @@ onBeforeUnmount(() => window.removeEventListener('looseleaf-focus-filter', handl
                 </span>
                 <span v-else class="font-sans text-[var(--ink-muted)]">无预算约束</span>
                 <span
-                  v-if="wishCostDelta(wish)"
+                  v-if="wishMetaById.get(wish.id)?.costDelta"
                   class="px-1.5 py-0.5 rounded text-[10px] font-medium"
-                  :class="wishCostDelta(wish)!.isSaving ? 'bg-[var(--accent-moss-soft)] text-[var(--accent-moss)]' : 'bg-[var(--accent-warm-soft)] text-[var(--accent-warm)]'"
+                  :class="wishMetaById.get(wish.id)!.costDelta!.isSaving ? 'bg-[var(--accent-moss-soft)] text-[var(--accent-moss)]' : 'bg-[var(--accent-warm-soft)] text-[var(--accent-warm)]'"
                 >
-                  {{ wishCostDelta(wish)!.text }}
+                  {{ wishMetaById.get(wish.id)!.costDelta!.text }}
                 </span>
               </div>
 
@@ -462,7 +468,7 @@ onBeforeUnmount(() => window.removeEventListener('looseleaf-focus-filter', handl
             </div>
           </div>
         </article>
-      </TransitionGroup>
+      </div>
     </div>
   </div>
 </template>

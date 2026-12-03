@@ -7,7 +7,12 @@
     "core:default",
     "opener:default",
     "deep-link:default",
+    "global-shortcut:default",
     "core:window:allow-start-dragging",
-    "core:window:allow-set-title"
+    "core:window:allow-set-title",
+    "core:window:allow-show",
+    "core:window:allow-hide",
+    "core:window:allow-set-focus",
+    "core:window:allow-unminimize"
   ]
 }

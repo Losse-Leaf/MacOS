@@ -147,6 +147,7 @@ export interface Wish {
   life_entry_id?: number | null
   is_private?: boolean | null
   attachments: Attachment[]
+  deleted_at?: string | null
   created_at?: string | null
   updated_at?: string | null
 }

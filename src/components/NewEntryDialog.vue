@@ -1,17 +1,24 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue'
-import { Check, ImagePlus, Lock, MapPin, X } from 'lucide-vue-next'
+import { ref } from 'vue'
+import { Check, ImagePlus, Lock, MapPin, Navigation, X } from 'lucide-vue-next'
+import { useModalDialog } from '../composables/useModalDialog'
 import { api } from '../services/api'
-import { appStore, mediaUrl, refreshAll, selectSpace, showToast } from '../stores/appStore'
+import { appStore, mediaUrl, saveEntryOfflineAware, selectSpace, showToast } from '../stores/appStore'
 import type { Attachment, EntryCategory } from '../types/api'
+import { extractPhotoExif, reverseGeocodeCoordinates } from '../utils/exifReader'
 import {
   ALL_ENTRY_CATEGORIES,
-  attachDialogLightDismiss,
-  closeDialogAnimated,
   datetimeLocalToBeijingISO,
   toBackendCategory,
   toDatetimeLocalValue,
 } from '../utils/format'
+import { compressClientImage } from '../utils/imageCompressor'
+
+interface StagedLocalPhoto {
+  id: string
+  file: File
+  previewUrl: string
+}
 
 const dialogRef = ref<HTMLDialogElement | null>(null)
 const titleInput = ref('')
@@ -19,57 +26,86 @@ const contentInput = ref('')
 const category = ref<EntryCategory>('daily')
 const locationInput = ref('')
 const occurredLocal = ref(toDatetimeLocalValue())
+const occurredTouched = ref(false)
 const isPrivate = ref(false)
 const attachments = ref<Attachment[]>([])
+const stagedPhotos = ref<StagedLocalPhoto[]>([])
+const sessionUploadedKeys = new Set<string>()
+const exifCoords = ref<{ lat: number; lon: number } | null>(null)
+const isGeocoding = ref(false)
 const isUploading = ref(false)
 const isSaving = ref(false)
 const errorMsg = ref('')
 const fileInputRef = ref<HTMLInputElement | null>(null)
 const isDragOver = ref(false)
 
-let cleanupLightDismiss: (() => void) | null = null
+function revokeStagedUrls() {
+  for (const item of stagedPhotos.value) {
+    URL.revokeObjectURL(item.previewUrl)
+  }
+  stagedPhotos.value = []
+}
 
-watch(
+function cleanupUncommittedUploads() {
+  if (sessionUploadedKeys.size > 0) {
+    const keys = Array.from(sessionUploadedKeys)
+    sessionUploadedKeys.clear()
+    void api.cleanupUploads(keys)
+  }
+  revokeStagedUrls()
+}
+
+const { closeModal, handleCancel } = useModalDialog(
+  dialogRef,
   () => appStore.showNewEntryModal,
-  (open) => {
-    const dlg = dialogRef.value
-    if (!dlg) return
-    if (open) {
+  () => {
+    cleanupUncommittedUploads()
+    appStore.showNewEntryModal = false
+  },
+  {
+    onOpen: () => {
+      sessionUploadedKeys.clear()
+      revokeStagedUrls()
       titleInput.value = ''
       contentInput.value = ''
       category.value = 'daily'
       locationInput.value = appStore.profile.current_city || appStore.profile.location || ''
       occurredLocal.value = toDatetimeLocalValue()
+      occurredTouched.value = false
       isPrivate.value = appStore.activeSpace === 'journal' && appStore.journalFilter === 'private'
       attachments.value = []
+      exifCoords.value = null
       errorMsg.value = ''
-      if (!dlg.open) dlg.showModal()
-      cleanupLightDismiss?.()
-      cleanupLightDismiss = attachDialogLightDismiss(dlg, closeModal)
-    } else if (dlg.open) {
-      void closeDialogAnimated(dlg)
-    }
+    },
+    canClose: () => !isSaving.value,
   },
 )
 
-onBeforeUnmount(() => {
-  cleanupLightDismiss?.()
-})
-
-function closeModal() {
-  const dlg = dialogRef.value
-  if (dlg?.open) {
-    void closeDialogAnimated(dlg).then(() => {
-      appStore.showNewEntryModal = false
-    })
-  } else {
-    appStore.showNewEntryModal = false
+function handleDialogKeydown(e: KeyboardEvent) {
+  const meta = e.metaKey || e.ctrlKey
+  if (meta && e.key === 'Enter') {
+    e.preventDefault()
+    void submit()
+  } else if (meta && e.key.toLowerCase() === 'w') {
+    e.preventDefault()
+    closeModal()
   }
 }
 
-function handleCancel(e: Event) {
-  e.preventDefault()
-  closeModal()
+async function resolveExifLocation() {
+  if (!exifCoords.value || isGeocoding.value) return
+  isGeocoding.value = true
+  try {
+    const place = await reverseGeocodeCoordinates(exifCoords.value.lat, exifCoords.value.lon)
+    if (place) {
+      locationInput.value = place
+      showToast(`已填入照片拍摄地：${place}`)
+    } else {
+      showToast('未能从坐标解析出具体地名', true)
+    }
+  } finally {
+    isGeocoding.value = false
+  }
 }
 
 async function handleFiles(files: FileList | File[]) {
@@ -78,15 +114,60 @@ async function handleFiles(files: FileList | File[]) {
   isUploading.value = true
   errorMsg.value = ''
   try {
-    for (const file of imgs) {
-      const uploaded = await api.uploadImageFile(file)
-      attachments.value.push(uploaded)
+    for (const rawFile of imgs) {
+      const exif = await extractPhotoExif(rawFile)
+      if (exif.occurredAt && !occurredTouched.value) {
+        occurredLocal.value = toDatetimeLocalValue(exif.occurredAt)
+      }
+      if (
+        typeof exif.latitude === 'number' &&
+        typeof exif.longitude === 'number' &&
+        !exifCoords.value
+      ) {
+        exifCoords.value = { lat: exif.latitude, lon: exif.longitude }
+      }
+
+      const compressed = await compressClientImage(rawFile)
+      if (!appStore.isOnline) {
+        stagedPhotos.value.push({
+          id: crypto.randomUUID(),
+          file: compressed,
+          previewUrl: URL.createObjectURL(compressed),
+        })
+        continue
+      }
+      try {
+        const uploaded = await api.uploadImageFile(compressed)
+        attachments.value.push(uploaded)
+        if (uploaded.object_key) {
+          sessionUploadedKeys.add(uploaded.object_key)
+        }
+      } catch {
+        stagedPhotos.value.push({
+          id: crypto.randomUUID(),
+          file: compressed,
+          previewUrl: URL.createObjectURL(compressed),
+        })
+      }
     }
   } catch (err) {
-    errorMsg.value = err instanceof Error ? err.message : '图片上传失败'
+    errorMsg.value = err instanceof Error ? err.message : '图片处理失败'
   } finally {
     isUploading.value = false
   }
+}
+
+function removeUploadedAttachment(idx: number) {
+  const [removed] = attachments.value.splice(idx, 1)
+  if (removed?.object_key && sessionUploadedKeys.has(removed.object_key)) {
+    sessionUploadedKeys.delete(removed.object_key)
+    void api.cleanupUploads([removed.object_key])
+  }
+}
+
+function removeStagedPhoto(idx: number) {
+  const [removed] = stagedPhotos.value.splice(idx, 1)
+  if (removed) URL.revokeObjectURL(removed.previewUrl)
 }
 
 function handlePaste(e: ClipboardEvent) {
@@ -108,7 +189,7 @@ async function submit() {
   if (isSaving.value || isUploading.value) return
   const cleanTitle = titleInput.value.trim()
   const cleanContent = contentInput.value.trim()
-  if (!cleanTitle && !cleanContent && attachments.value.length === 0) {
+  if (!cleanTitle && !cleanContent && attachments.value.length === 0 && stagedPhotos.value.length === 0) {
     errorMsg.value = '写点内容或添加一张照片吧'
     return
   }
@@ -116,24 +197,27 @@ async function submit() {
   isSaving.value = true
   errorMsg.value = ''
   try {
-    const created = await api.createEntry({
-      type: 'life',
-      category: toBackendCategory(category.value),
-      title: cleanTitle,
-      content: cleanContent,
-      occurred_at: datetimeLocalToBeijingISO(occurredLocal.value),
-      location: locationInput.value.trim(),
-      is_private: isPrivate.value,
-      attachment_ids: attachments.value.map((a) => a.id),
-      client_request_id: crypto.randomUUID(),
+    const res = await saveEntryOfflineAware({
+      createPayload: {
+        type: 'life',
+        category: toBackendCategory(category.value),
+        title: cleanTitle,
+        content: cleanContent,
+        occurred_at: datetimeLocalToBeijingISO(occurredLocal.value),
+        location: locationInput.value.trim(),
+        is_private: isPrivate.value,
+        attachment_ids: attachments.value.map((a) => a.id),
+        client_request_id: crypto.randomUUID(),
+      },
+      stagedFiles: stagedPhotos.value.map((s) => s.file),
     })
 
-    appStore.entries = [created, ...appStore.entries]
+    sessionUploadedKeys.clear()
+    revokeStagedUrls()
     selectSpace('journal', { journalFilter: 'all' })
-    appStore.selectedEntryId = created.id
+    appStore.selectedEntryId = res.entry.id
     closeModal()
-    showToast('已归入散页时间流')
-    void refreshAll(true)
+    showToast(res.queued ? '已离线暂存，联网后自动同步' : '已归入散页时间流')
   } catch (err) {
     errorMsg.value = err instanceof Error ? err.message : '保存散页失败'
   } finally {
@@ -149,7 +233,11 @@ async function submit() {
     aria-labelledby="new-entry-dialog-title"
     class="w-[680px] rounded-2xl bg-[var(--paper-elevated)] border border-[var(--border-divider)] shadow-xl overflow-hidden"
     @cancel="handleCancel"
-    @close="appStore.showNewEntryModal = false"
+    @close="
+      cleanupUncommittedUploads();
+      appStore.showNewEntryModal = false;
+    "
+    @keydown="handleDialogKeydown"
   >
     <div
       class="flex flex-col max-h-[85vh]"
@@ -215,7 +303,6 @@ async function submit() {
           placeholder="此刻在想什么… 可直接 ⌘V 粘贴或拖入照片"
           aria-label="散页正文"
           class="w-full p-3.5 rounded-xl bg-[var(--paper-subtle)] border border-[var(--border-subtle)] text-[14px] leading-relaxed text-[var(--ink-primary)] resize-y min-h-[160px]"
-          @keydown.meta.enter.prevent="submit"
         />
 
         <div class="flex flex-wrap items-center gap-3">
@@ -224,9 +311,10 @@ async function submit() {
             type="datetime-local"
             aria-label="发生时刻"
             class="px-2.5 py-1.5 rounded-lg bg-[var(--paper-subtle)] border border-[var(--border-subtle)] text-[12px] font-mono-tabular"
+            @input="occurredTouched = true"
           />
           <div class="flex-1 min-w-[180px] flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[var(--paper-subtle)] border border-[var(--border-subtle)] focus-within:border-[var(--accent-warm)]/55 focus-within:ring-2 focus-within:ring-[var(--accent-warm-soft)] transition-all">
-            <MapPin class="w-3.5 h-3.5 text-[var(--ink-muted)]" />
+            <MapPin class="w-3.5 h-3.5 text-[var(--ink-muted)] shrink-0" />
             <input
               v-model="locationInput"
               type="text"
@@ -235,12 +323,22 @@ async function submit() {
               class="w-full bg-transparent text-[12px] text-[var(--ink-primary)] focus-visible:shadow-none focus-visible:border-transparent focus-visible:outline-none"
             />
           </div>
+          <button
+            v-if="exifCoords"
+            type="button"
+            :disabled="isGeocoding"
+            class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[var(--paper-subtle)] border border-[var(--border-subtle)] hover:border-[var(--border-divider)] text-[11.5px] text-[var(--ink-secondary)] cursor-pointer disabled:opacity-50"
+            @click="resolveExifLocation"
+          >
+            <Navigation class="w-3 h-3 text-[var(--accent-warm)]" />
+            <span>{{ isGeocoding ? '解析中…' : '从照片 GPS 解析地点' }}</span>
+          </button>
         </div>
 
         <div class="p-3 rounded-xl bg-[var(--paper-subtle)]/70 border border-[var(--border-subtle)] flex flex-col gap-2.5">
           <div class="flex items-center justify-between">
             <span class="text-[12px] text-[var(--ink-secondary)]">
-              照片附件（{{ attachments.length }}）
+              照片附件（{{ attachments.length + stagedPhotos.length }}）
             </span>
             <div>
               <input
@@ -264,12 +362,12 @@ async function submit() {
                 @click="fileInputRef?.click()"
               >
                 <ImagePlus class="w-3.5 h-3.5 text-[var(--accent-warm)]" />
-                <span>{{ isUploading ? '上传中…' : '选择照片' }}</span>
+                <span>{{ isUploading ? '处理中…' : '选择照片' }}</span>
               </button>
             </div>
           </div>
 
-          <div v-if="attachments.length > 0" class="grid grid-cols-5 gap-2">
+          <div v-if="attachments.length > 0 || stagedPhotos.length > 0" class="grid grid-cols-5 gap-2">
             <div
               v-for="(att, idx) in attachments"
               :key="att.id"
@@ -280,7 +378,23 @@ async function submit() {
                 type="button"
                 class="absolute top-1 right-1 w-5 h-5 rounded-full bg-black/65 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 cursor-pointer"
                 aria-label="移除照片"
-                @click="attachments.splice(idx, 1)"
+                @click="removeUploadedAttachment(idx)"
+              >
+                <X class="w-3 h-3" />
+              </button>
+            </div>
+            <div
+              v-for="(staged, idx) in stagedPhotos"
+              :key="staged.id"
+              class="relative aspect-square rounded-lg overflow-hidden bg-[var(--paper)] border border-dashed border-[var(--accent-warm)]/60 group"
+            >
+              <img :src="staged.previewUrl" :alt="staged.file.name" class="w-full h-full object-cover opacity-85" />
+              <span class="absolute bottom-1 left-1 px-1 py-0.2 rounded bg-black/65 text-[9.5px] text-white">待同步</span>
+              <button
+                type="button"
+                class="absolute top-1 right-1 w-5 h-5 rounded-full bg-black/65 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 cursor-pointer"
+                aria-label="移除待传照片"
+                @click="removeStagedPhoto(idx)"
               >
                 <X class="w-3 h-3" />
               </button>

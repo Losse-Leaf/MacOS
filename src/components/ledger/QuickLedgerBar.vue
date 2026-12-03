@@ -1,8 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { CornerDownLeft, Plus } from 'lucide-vue-next'
-import { api } from '../../services/api'
-import { appStore, refreshAll, refreshMonthlySummary, showToast } from '../../stores/appStore'
+import { appStore, saveTransactionOfflineAware, showToast } from '../../stores/appStore'
 import { formatCurrencyAmount, isForeignCurrency, parseQuickMultiCurrencyInput } from '../../utils/currency'
 import { beijingDateParts, categoryColorVar, formatBeijingISO, formatYuan, inferQuickLedgerCategory } from '../../utils/format'
 import CurrencyPicker from '../ui/CurrencyPicker.vue'
@@ -46,30 +45,31 @@ async function submitQuick() {
   isSubmitting.value = true
   try {
     const resolvedCategory = inferredCategory.value
-    const created = await api.createTransaction({
-      amount: parsed.amountCents,
-      currency: parsed.currency,
-      original_amount: parsed.originalAmount ?? parsed.amountCents,
-      exchange_rate: parsed.exchangeRate,
-      type: parsed.type,
-      category: resolvedCategory,
-      title: parsed.title || resolvedCategory,
-      payment_method: appStore.paymentMethods[0] || '微信支付',
-      occurred_at: formatBeijingISO(),
-      client_request_id: crypto.randomUUID(),
+    const res = await saveTransactionOfflineAware({
+      payload: {
+        amount: parsed.amountCents,
+        currency: parsed.currency,
+        original_amount: parsed.originalAmount ?? parsed.amountCents,
+        exchange_rate: parsed.exchangeRate,
+        type: parsed.type,
+        category: resolvedCategory,
+        title: parsed.title || resolvedCategory,
+        payment_method: appStore.paymentMethods[0] || '微信支付',
+        occurred_at: formatBeijingISO(),
+        client_request_id: crypto.randomUUID(),
+      },
     })
 
-    appStore.transactions = [created, ...appStore.transactions]
     quickInput.value = ''
     const toastAmount = isForeignCurrency(parsed.currency)
       ? `${formatCurrencyAmount(parsed.originalAmount ?? 0, parsed.currency)} (≈ ${formatYuan(parsed.amountCents)})`
       : formatYuan(parsed.amountCents)
-    showToast(`已记入${resolvedCategory}：${toastAmount}`)
+    showToast(res.queued ? `已离线记入${resolvedCategory}：${toastAmount}` : `已记入${resolvedCategory}：${toastAmount}`)
 
     const now = beijingDateParts()
-    await refreshMonthlySummary(now.year, now.month)
+    appStore.selectedLedgerYear = now.year
+    appStore.selectedLedgerMonth = now.month
     emit('submitted')
-    void refreshAll(true)
   } catch (err) {
     showToast(err instanceof Error ? err.message : '快速记账失败', true)
   } finally {

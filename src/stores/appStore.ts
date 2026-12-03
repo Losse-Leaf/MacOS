@@ -1,4 +1,4 @@
-import { computed, reactive } from 'vue'
+import { computed, reactive, shallowRef } from 'vue'
 import { api, ApiError, normalizeHubUrl, parsePairLink, resolveMediaUrl } from '../services/api'
 import {
   clearCredentials,
@@ -8,10 +8,25 @@ import {
   saveCredentials,
   type StoredCredentials,
 } from '../services/credentials'
+import {
+  clearOfflineStore,
+  coalesceOutboxQueue,
+  loadOutbox,
+  loadSnapshot,
+  pendingIdsByDomain,
+  saveOutbox,
+  saveSnapshot,
+  type OfflineSnapshot,
+  type OutboxEvent,
+  type StagedMediaFile,
+} from '../services/offlineStore'
 import type {
   AnnualAlmanacSummary,
   Attachment,
   CategoryOption,
+  CreateEntryPayload,
+  CreateTransactionPayload,
+  CreateWishPayload,
   CreditChannel,
   CuratorProfile,
   GlobalSearchResponse,
@@ -23,10 +38,11 @@ import type {
   Transaction,
   TransactionSummary,
   TrustedDevice,
+  UpdateEntryPayload,
   Wish,
 } from '../types/api'
 import { DEFAULT_RATES_TO_CNY } from '../utils/currency'
-import { beijingDateParts, normalizeCategory } from '../utils/format'
+import { beijingDateParts, normalizeCategory, parseOccurredDate } from '../utils/format'
 import { runViewTransition } from '../utils/viewTransition'
 
 export type AppSpace = 'overview' | 'journal' | 'ledger' | 'wishlist' | 'settings'
@@ -35,7 +51,9 @@ export type LedgerTab = 'transactions' | 'installments'
 export type LedgerDisplayMode = 'grouped' | 'table'
 
 const THEME_STORAGE_KEY = 'looseleaf_desktop_theme_v1'
+const SIDEBAR_STORAGE_KEY = 'looseleaf_sidebar_collapsed'
 const RATES_STORAGE_KEY = 'looseleaf_desktop_rates_v1'
+const MEDIA_RESIGN_INTERVAL_MS = 45 * 60 * 1000
 const DEFAULT_EXPENSE_CATS = ['餐饮', '交通', '购物', '居家', '订阅', '娱乐', '医疗', '学习', '其他']
 const DEFAULT_INCOME_CATS = ['工资', '副业', '理财', '退款', '其他']
 const DEFAULT_PAYMENTS = ['微信支付', '支付宝', '银行卡', '信用卡', '现金', '其他']
@@ -57,6 +75,9 @@ export const appStore = reactive({
   isPaired: false,
   isConfirmingCode: false,
   isLoading: false,
+  isOnline: typeof navigator === 'undefined' ? true : navigator.onLine,
+  isFlushingOutbox: false,
+  outboxQueue: shallowRef<OutboxEvent[]>([]),
   hubUrl: DEFAULT_HUB_URL,
   deviceToken: '',
   deviceId: '',
@@ -79,11 +100,20 @@ export const appStore = reactive({
   isSearchingRemote: false,
   editEntryToken: 0,
 
-  entries: [] as LifeEntry[],
-  onThisDayEntries: [] as LifeEntry[],
-  transactions: [] as Transaction[],
+  entries: shallowRef<LifeEntry[]>([]),
+  onThisDayEntries: shallowRef<LifeEntry[]>([]),
+  transactions: shallowRef<Transaction[]>([]),
   selectedLedgerYear: initialYm.year,
   selectedLedgerMonth: initialYm.month,
+  currentMonthSummary: {
+    year: initialYm.year,
+    month: initialYm.month,
+    total_expense: 0,
+    total_income: 0,
+    balance: 0,
+    category_breakdown: {},
+    count: 0,
+  } as TransactionSummary,
   transactionSummary: {
     year: initialYm.year,
     month: initialYm.month,
@@ -93,9 +123,10 @@ export const appStore = reactive({
     category_breakdown: {},
     count: 0,
   } as TransactionSummary,
+  clockTick: 0,
   creditChannels: [] as CreditChannel[],
-  installmentPlans: [] as InstallmentPlanSummary[],
-  wishes: [] as Wish[],
+  installmentPlans: shallowRef<InstallmentPlanSummary[]>([]),
+  wishes: shallowRef<Wish[]>([]),
   categoryItems: [] as CategoryOption[],
   expenseCategories: [...DEFAULT_EXPENSE_CATS],
   incomeCategories: [...DEFAULT_INCOME_CATS],
@@ -131,7 +162,7 @@ export const appStore = reactive({
     current_month: initialYm.month,
   } as GlobalStats,
   almanac: null as AnnualAlmanacSummary | null,
-  trustedDevices: [] as TrustedDevice[],
+  trustedDevices: shallowRef<TrustedDevice[]>([]),
 
   errorBanner: '' as string,
   toast: null as { message: string; isError: boolean } | null,
@@ -149,7 +180,223 @@ let toastTimer: ReturnType<typeof setTimeout> | null = null
 let pendingRefresh = false
 let pendingRefreshSilent = true
 let lastSyncedAt = 0
+let mediaUrlsRefreshedAt = 0
+let entriesCursor: string | null = null
+let transactionsCursor: string | null = null
+let wishesCursor: string | null = null
+let summaryReqSeq = 0
+let summaryAbortController: AbortController | null = null
+let clockTimer: ReturnType<typeof setInterval> | null = null
+let snapshotSaveTimer: ReturnType<typeof setTimeout> | null = null
+let runtimeListenersBound = false
 const redeemedCodes = new Set<string>()
+const SYNC_LOOKBACK_MS = 120_000
+let tempLocalIdSeq = -Math.floor(Date.now() % 1_000_000) - 100
+
+function nextTempId(): number {
+  tempLocalIdSeq -= 1
+  return tempLocalIdSeq
+}
+
+function advanceCursor(prev: string | null, next: string | null): string | null {
+  if (!next) return prev
+  if (!prev) return next
+  const prevMs = Date.parse(prev)
+  const nextMs = Date.parse(next)
+  if (Number.isFinite(prevMs) && Number.isFinite(nextMs)) {
+    return nextMs >= prevMs ? next : prev
+  }
+  return next
+}
+
+function buildLookbackSince(cursor: string | null): string | undefined {
+  if (!cursor) return undefined
+  const ms = Date.parse(cursor)
+  if (!Number.isFinite(ms)) return cursor
+  return new Date(Math.max(0, ms - SYNC_LOOKBACK_MS)).toISOString()
+}
+
+function sortEntriesDesc(list: LifeEntry[]): LifeEntry[] {
+  return [...list].sort((a, b) => {
+    const cmp = parseOccurredDate(b.occurred_at).timestamp - parseOccurredDate(a.occurred_at).timestamp
+    return cmp !== 0 ? cmp : b.id - a.id
+  })
+}
+
+function sortTransactionsDesc(list: Transaction[]): Transaction[] {
+  return [...list].sort((a, b) => {
+    const cmp = parseOccurredDate(b.occurred_at).timestamp - parseOccurredDate(a.occurred_at).timestamp
+    return cmp !== 0 ? cmp : b.id - a.id
+  })
+}
+
+function sortWishesDesc(list: Wish[]): Wish[] {
+  return [...list].sort((a, b) => {
+    const ta = Date.parse(a.created_at || '') || 0
+    const tb = Date.parse(b.created_at || '') || 0
+    return tb !== ta ? tb - ta : b.id - a.id
+  })
+}
+
+function mergeSyncedEntries(
+  existing: LifeEntry[],
+  delta: LifeEntry[],
+  incremental: boolean,
+  pendingIds: Set<number>,
+): LifeEntry[] {
+  const map = new Map<number, LifeEntry>()
+  if (incremental) {
+    for (const item of existing) map.set(item.id, item)
+  } else {
+    for (const item of existing) {
+      if (item.id < 0 || pendingIds.has(item.id)) {
+        map.set(item.id, item)
+      }
+    }
+  }
+  for (const item of delta) {
+    if (pendingIds.has(item.id)) continue
+    if (item.deleted_at) {
+      map.delete(item.id)
+    } else {
+      map.set(item.id, item)
+    }
+  }
+  return sortEntriesDesc(Array.from(map.values()))
+}
+
+function mergeSyncedTransactions(
+  existing: Transaction[],
+  delta: Transaction[],
+  incremental: boolean,
+  pendingIds: Set<number>,
+): Transaction[] {
+  const map = new Map<number, Transaction>()
+  if (incremental) {
+    for (const item of existing) map.set(item.id, item)
+  } else {
+    for (const item of existing) {
+      if (item.id < 0 || pendingIds.has(item.id)) {
+        map.set(item.id, item)
+      }
+    }
+  }
+  for (const item of delta) {
+    if (pendingIds.has(item.id)) continue
+    if (item.deleted_at) {
+      map.delete(item.id)
+    } else {
+      map.set(item.id, item)
+    }
+  }
+  return sortTransactionsDesc(Array.from(map.values()))
+}
+
+function mergeSyncedWishes(
+  existing: Wish[],
+  delta: Wish[],
+  incremental: boolean,
+  pendingIds: Set<number>,
+): Wish[] {
+  const map = new Map<number, Wish>()
+  if (incremental) {
+    for (const item of existing) map.set(item.id, item)
+  } else {
+    for (const item of existing) {
+      if (item.id < 0 || pendingIds.has(item.id)) {
+        map.set(item.id, item)
+      }
+    }
+  }
+  for (const item of delta) {
+    if (pendingIds.has(item.id)) continue
+    if (item.deleted_at) {
+      map.delete(item.id)
+    } else {
+      map.set(item.id, item)
+    }
+  }
+  return sortWishesDesc(Array.from(map.values()))
+}
+
+function buildSnapshotPayload(): OfflineSnapshot {
+  return {
+    version: 1,
+    entries: appStore.entries,
+    transactions: appStore.transactions,
+    wishes: appStore.wishes,
+    installmentPlans: appStore.installmentPlans,
+    creditChannels: appStore.creditChannels,
+    categories: {
+      items: appStore.categoryItems,
+      expense: appStore.expenseCategories,
+      income: appStore.incomeCategories,
+      payment: appStore.paymentMethods,
+    },
+    exchangeRates: {
+      rates: appStore.exchangeRates,
+      updated_at: appStore.exchangeRatesUpdatedAt,
+      source: appStore.exchangeRatesSource,
+    },
+    profile: appStore.profile,
+    siteConfig: appStore.siteConfig,
+    stats: appStore.stats,
+    cursors: {
+      entries: entriesCursor,
+      transactions: transactionsCursor,
+      wishes: wishesCursor,
+    },
+    mediaUrlsRefreshedAt: mediaUrlsRefreshedAt || Date.now(),
+    savedAt: Date.now(),
+  }
+}
+
+function schedulePersistSnapshot(immediate = false) {
+  if (snapshotSaveTimer) {
+    clearTimeout(snapshotSaveTimer)
+    snapshotSaveTimer = null
+  }
+  if (!appStore.isPaired) return
+  if (immediate) {
+    void saveSnapshot(buildSnapshotPayload())
+    return
+  }
+  snapshotSaveTimer = setTimeout(() => {
+    snapshotSaveTimer = null
+    if (appStore.isPaired) {
+      void saveSnapshot(buildSnapshotPayload())
+    }
+  }, 400)
+}
+
+function isLikelyOfflineError(err: unknown): boolean {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return true
+  if (err instanceof ApiError) {
+    if (err.isUnauthorized) return false
+    // HTTP 4xx/5xx 表示服务可达，应直接将服务端校验错误呈现给用户
+    if (err.status >= 400) return false
+    return err.status === 0 && !err.message.includes('请求已取消')
+  }
+  return err instanceof TypeError
+}
+
+function reportSyncFailure(results: PromiseSettledResult<unknown>[], silent: boolean) {
+  const firstFailure = results.find(
+    (r): r is PromiseRejectedResult =>
+      r.status === 'rejected' && !(r.reason instanceof ApiError && r.reason.isUnauthorized),
+  )
+  if (firstFailure) {
+    const reason = firstFailure.reason
+    const msg = reason instanceof Error ? reason.message : '部分数据同步失败，请检查网络连接'
+    appStore.errorBanner = msg
+    if (!silent) {
+      showToast(msg, true)
+    }
+  } else {
+    appStore.errorBanner = ''
+    lastSyncedAt = Date.now()
+  }
+}
 
 export function showToast(message: string, isError = false) {
   appStore.toast = { message, isError }
@@ -179,6 +426,11 @@ export function applyDocumentTheme(mode: ThemeMode) {
 
 export function toggleSidebar() {
   appStore.sidebarCollapsed = !appStore.sidebarCollapsed
+  try {
+    localStorage.setItem(SIDEBAR_STORAGE_KEY, appStore.sidebarCollapsed ? '1' : '0')
+  } catch {
+    // ignore storage quota
+  }
 }
 
 export const displayedStreamEntries = computed<LifeEntry[]>(() => {
@@ -292,7 +544,7 @@ export async function selectEntry(id: number, switchToJournal = false) {
   }
   appStore.selectedEntryId = id
   appStore.hydratedRemoteEntry = null
-  if (!appStore.entries.some((e) => e.id === id)) {
+  if (id > 0 && !appStore.entries.some((e) => e.id === id)) {
     try {
       const full = await api.fetchEntry(id)
       if (appStore.selectedEntryId === id) {
@@ -336,14 +588,25 @@ async function logoutLocalOnly(banner?: string) {
   appStore.accountEmail = ''
   appStore.isPaired = false
   appStore.entries = []
+  appStore.onThisDayEntries = []
   appStore.transactions = []
   appStore.wishes = []
   appStore.installmentPlans = []
   appStore.trustedDevices = []
+  appStore.outboxQueue = []
   appStore.selectedEntryId = null
+  appStore.hydratedRemoteEntry = null
+  entriesCursor = null
+  transactionsCursor = null
+  wishesCursor = null
+  mediaUrlsRefreshedAt = 0
+  if (snapshotSaveTimer) {
+    clearTimeout(snapshotSaveTimer)
+    snapshotSaveTimer = null
+  }
   appStore.errorBanner = banner ?? ''
   api.setConfig(appStore.hubUrl, '', handleUnauthorized)
-  await clearCredentials()
+  await Promise.all([clearCredentials(), clearOfflineStore()])
 }
 
 export async function logout() {
@@ -358,12 +621,112 @@ export async function logout() {
   showToast('已退出登录并清除本机凭据')
 }
 
+async function hydrateOfflineState() {
+  try {
+    const [snap, outbox] = await Promise.all([loadSnapshot(), loadOutbox()])
+    appStore.outboxQueue = outbox
+    if (!snap) return
+    appStore.entries = snap.entries ?? []
+    appStore.transactions = snap.transactions ?? []
+    appStore.wishes = snap.wishes ?? []
+    appStore.installmentPlans = snap.installmentPlans ?? []
+    appStore.creditChannels = snap.creditChannels ?? []
+    if (snap.categories) {
+      if (snap.categories.items?.length) appStore.categoryItems = snap.categories.items
+      if (snap.categories.expense?.length) appStore.expenseCategories = snap.categories.expense
+      if (snap.categories.income?.length) appStore.incomeCategories = snap.categories.income
+      if (snap.categories.payment?.length) appStore.paymentMethods = snap.categories.payment
+    }
+    if (snap.exchangeRates?.rates) {
+      appStore.exchangeRates = { ...DEFAULT_RATES_TO_CNY, ...snap.exchangeRates.rates, CNY: 1.0 }
+      appStore.exchangeRatesUpdatedAt = snap.exchangeRates.updated_at || ''
+      appStore.exchangeRatesSource = snap.exchangeRates.source || 'cache'
+    }
+    if (snap.profile) appStore.profile = snap.profile
+    if (snap.siteConfig) appStore.siteConfig = snap.siteConfig
+    if (snap.stats) appStore.stats = snap.stats
+    entriesCursor = snap.cursors?.entries ?? null
+    transactionsCursor = snap.cursors?.transactions ?? null
+    wishesCursor = snap.cursors?.wishes ?? null
+    mediaUrlsRefreshedAt = snap.mediaUrlsRefreshedAt || 0
+  } catch {
+    // ignore corrupted offline cache
+  }
+}
+
+export async function refreshExpiredMediaUrls(force = false) {
+  if (!appStore.isPaired) return
+  if (!force && mediaUrlsRefreshedAt > 0 && Date.now() - mediaUrlsRefreshedAt < MEDIA_RESIGN_INTERVAL_MS) {
+    return
+  }
+  const keySet = new Set<string>()
+  for (const e of appStore.entries) {
+    for (const a of e.attachments ?? []) {
+      if (a.object_key) keySet.add(a.object_key)
+    }
+  }
+  for (const w of appStore.wishes) {
+    for (const a of w.attachments ?? []) {
+      if (a.object_key) keySet.add(a.object_key)
+    }
+  }
+  const keys = Array.from(keySet)
+  if (!keys.length) {
+    mediaUrlsRefreshedAt = Date.now()
+    return
+  }
+
+  const signedMap = new Map<string, { url: string; thumbnail_url?: string }>()
+  for (let i = 0; i < keys.length; i += 50) {
+    const chunk = keys.slice(i, i + 50)
+    try {
+      const items = await api.signFilesBatch(chunk)
+      for (const item of items) {
+        if (item.object_key && item.url) {
+          signedMap.set(item.object_key, { url: item.url, thumbnail_url: item.thumbnail_url })
+        }
+      }
+    } catch {
+      return
+    }
+  }
+
+  if (signedMap.size > 0) {
+    const patchAttachments = (atts: Attachment[]): Attachment[] =>
+      atts.map((a) => {
+        const refreshed = signedMap.get(a.object_key)
+        return refreshed
+          ? {
+              ...a,
+              url: refreshed.url,
+              thumbnail_url: refreshed.thumbnail_url ?? a.thumbnail_url,
+            }
+          : a
+      })
+
+    appStore.entries = appStore.entries.map((e) =>
+      e.attachments?.length ? { ...e, attachments: patchAttachments(e.attachments) } : e,
+    )
+    appStore.wishes = appStore.wishes.map((w) =>
+      w.attachments?.length ? { ...w, attachments: patchAttachments(w.attachments) } : w,
+    )
+  }
+  mediaUrlsRefreshedAt = Date.now()
+  schedulePersistSnapshot()
+}
+
 export async function bootstrapApp() {
   const savedTheme = localStorage.getItem(THEME_STORAGE_KEY) as ThemeMode | null
   if (savedTheme === 'light' || savedTheme === 'dark' || savedTheme === 'system') {
     appStore.themeMode = savedTheme
   }
   applyDocumentTheme(appStore.themeMode)
+
+  try {
+    appStore.sidebarCollapsed = localStorage.getItem(SIDEBAR_STORAGE_KEY) === '1'
+  } catch {
+    appStore.sidebarCollapsed = false
+  }
 
   try {
     const cachedRatesRaw = localStorage.getItem(RATES_STORAGE_KEY)
@@ -396,13 +759,47 @@ export async function bootstrapApp() {
 
   if (appStore.deviceToken) {
     appStore.isPaired = true
+    await hydrateOfflineState()
   }
 
   await setupDeepLinkBridge()
+  if (!runtimeListenersBound && typeof window !== 'undefined') {
+    runtimeListenersBound = true
+    window.addEventListener('online', () => {
+      appStore.isOnline = true
+      if (appStore.isPaired) {
+        void flushOutbox().then(() => refreshAll(true))
+      }
+    })
+    window.addEventListener('offline', () => {
+      appStore.isOnline = false
+    })
+    window.addEventListener('focus', () => {
+      if (appStore.isPaired && appStore.outboxQueue.length > 0 && appStore.isOnline) {
+        void flushOutbox()
+      }
+    })
+    if (clockTimer) clearInterval(clockTimer)
+    clockTimer = setInterval(() => {
+      appStore.clockTick += 1
+    }, 60_000)
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        appStore.clockTick += 1
+      }
+    })
+  }
   appStore.booting = false
 
   if (appStore.isPaired) {
-    await Promise.all([refreshSessionSilent(), refreshAll()])
+    if (appStore.entries.length > 0 || appStore.wishes.length > 0) {
+      void refreshExpiredMediaUrls(false)
+    }
+    void Promise.all([
+      refreshSessionSilent(),
+      flushOutbox(),
+      refreshAll(true),
+    ])
   }
 }
 
@@ -522,18 +919,74 @@ export async function refreshAll(silent = false) {
   }
   appStore.isLoading = true
   try {
+    const nowYm = beijingDateParts()
+    const entriesSince = buildLookbackSince(entriesCursor)
+    const txSince = buildLookbackSince(transactionsCursor)
+    const wishesSince = buildLookbackSince(wishesCursor)
+    const sameMonth =
+      appStore.selectedLedgerYear === nowYm.year && appStore.selectedLedgerMonth === nowYm.month
+    const pending = pendingIdsByDomain(appStore.outboxQueue)
+
+    // 第 1 批：核心三域内容（散页 / 账本 / 心愿），优先落地渲染
+    const [entriesRes, txRes, summaryRes, currentSummaryRes, wishesRes] = await Promise.allSettled([
+      api.fetchEntriesSync(entriesSince),
+      api.fetchTransactionsSync(txSince),
+      api.fetchTransactionSummary(appStore.selectedLedgerYear, appStore.selectedLedgerMonth),
+      sameMonth ? Promise.resolve(null) : api.fetchTransactionSummary(nowYm.year, nowYm.month),
+      api.fetchWishesSync(wishesSince),
+    ])
+
+    if (entriesRes.status === 'fulfilled') {
+      appStore.entries = mergeSyncedEntries(
+        appStore.entries,
+        entriesRes.value.items,
+        Boolean(entriesSince),
+        pending.entries,
+      )
+      entriesCursor = advanceCursor(entriesCursor, entriesRes.value.cursor)
+      mediaUrlsRefreshedAt = Date.now()
+    }
+    if (txRes.status === 'fulfilled') {
+      appStore.transactions = mergeSyncedTransactions(
+        appStore.transactions,
+        txRes.value.items,
+        Boolean(txSince),
+        pending.transactions,
+      )
+      transactionsCursor = advanceCursor(transactionsCursor, txRes.value.cursor)
+    }
+    if (summaryRes.status === 'fulfilled') {
+      appStore.transactionSummary = summaryRes.value
+      if (sameMonth) {
+        appStore.currentMonthSummary = summaryRes.value
+      }
+    }
+    if (currentSummaryRes.status === 'fulfilled' && currentSummaryRes.value) {
+      appStore.currentMonthSummary = currentSummaryRes.value
+    }
+    if (wishesRes.status === 'fulfilled') {
+      appStore.wishes = mergeSyncedWishes(
+        appStore.wishes,
+        wishesRes.value.items,
+        Boolean(wishesSince),
+        pending.wishes,
+      )
+      wishesCursor = advanceCursor(wishesCursor, wishesRes.value.cursor)
+    }
+
+    if (appStore.activeSpace === 'journal') {
+      ensureJournalSelection()
+    }
+
+    // 第 2 批：站点配置、档案、统计与参考字典
     const [
       cfgRes,
       profRes,
       statsRes,
       catsRes,
-      entriesRes,
       otdRes,
-      txRes,
-      summaryRes,
       channelsRes,
       plansRes,
-      wishesRes,
       ratesRes,
       almanacRes,
     ] = await Promise.allSettled([
@@ -541,15 +994,11 @@ export async function refreshAll(silent = false) {
       api.fetchCuratorProfile(),
       api.fetchGlobalStats(),
       api.fetchCategoryDictionaries(),
-      api.fetchAllEntries(),
       api.fetchOnThisDayEntries(),
-      api.fetchAllTransactions(),
-      api.fetchTransactionSummary(appStore.selectedLedgerYear, appStore.selectedLedgerMonth),
       api.fetchCreditChannels(),
       api.fetchInstallmentPlans(),
-      api.fetchAllWishes(),
       api.fetchExchangeRates(),
-      api.fetchAnnualAlmanac(beijingDateParts().year),
+      api.fetchAnnualAlmanac(nowYm.year),
     ])
 
     if (cfgRes.status === 'fulfilled') appStore.siteConfig = cfgRes.value
@@ -565,26 +1014,14 @@ export async function refreshAll(silent = false) {
       if (byScope.income.length) appStore.incomeCategories = byScope.income
       if (byScope.payment.length) appStore.paymentMethods = byScope.payment
     }
-    if (entriesRes.status === 'fulfilled') {
-      appStore.entries = entriesRes.value
-    }
     if (otdRes.status === 'fulfilled') {
       appStore.onThisDayEntries = otdRes.value.entries ?? []
-    }
-    if (txRes.status === 'fulfilled') {
-      appStore.transactions = txRes.value
-    }
-    if (summaryRes.status === 'fulfilled') {
-      appStore.transactionSummary = summaryRes.value
     }
     if (channelsRes.status === 'fulfilled') {
       appStore.creditChannels = channelsRes.value
     }
     if (plansRes.status === 'fulfilled') {
       appStore.installmentPlans = plansRes.value
-    }
-    if (wishesRes.status === 'fulfilled') {
-      appStore.wishes = wishesRes.value
     }
     if (almanacRes.status === 'fulfilled') {
       appStore.almanac = almanacRes.value
@@ -607,27 +1044,27 @@ export async function refreshAll(silent = false) {
       }
     }
 
-    if (appStore.activeSpace === 'journal') {
-      ensureJournalSelection()
-    }
+    schedulePersistSnapshot()
 
-    const coreResults = [entriesRes, txRes, wishesRes]
-    const firstFailure = coreResults.find(
-      (r): r is PromiseRejectedResult =>
-        r.status === 'rejected' && !(r.reason instanceof ApiError && r.reason.isUnauthorized),
+    reportSyncFailure(
+      [
+        cfgRes,
+        profRes,
+        statsRes,
+        catsRes,
+        entriesRes,
+        otdRes,
+        txRes,
+        summaryRes,
+        currentSummaryRes,
+        channelsRes,
+        plansRes,
+        wishesRes,
+        ratesRes,
+        almanacRes,
+      ],
+      silent,
     )
-
-    if (firstFailure) {
-      const reason = firstFailure.reason
-      const msg = reason instanceof Error ? reason.message : '部分数据同步失败，请检查网络连接'
-      appStore.errorBanner = msg
-      if (!silent) {
-        showToast(msg, true)
-      }
-    } else {
-      appStore.errorBanner = ''
-      lastSyncedAt = Date.now()
-    }
   } catch (err) {
     const msg = err instanceof Error ? err.message : '同步失败'
     appStore.errorBanner = msg
@@ -647,6 +1084,600 @@ export async function refreshAll(silent = false) {
   }
 }
 
+export async function refreshEntriesDomain(silent = true) {
+  if (!appStore.isPaired) return
+  const pending = pendingIdsByDomain(appStore.outboxQueue)
+  const since = buildLookbackSince(entriesCursor)
+  const [entriesRes, statsRes, otdRes] = await Promise.allSettled([
+    api.fetchEntriesSync(since),
+    api.fetchGlobalStats(),
+    api.fetchOnThisDayEntries(),
+  ])
+  if (entriesRes.status === 'fulfilled') {
+    appStore.entries = mergeSyncedEntries(
+      appStore.entries,
+      entriesRes.value.items,
+      Boolean(since),
+      pending.entries,
+    )
+    entriesCursor = advanceCursor(entriesCursor, entriesRes.value.cursor)
+    mediaUrlsRefreshedAt = Date.now()
+    schedulePersistSnapshot()
+  }
+  if (statsRes.status === 'fulfilled') appStore.stats = statsRes.value
+  if (otdRes.status === 'fulfilled') appStore.onThisDayEntries = otdRes.value.entries ?? []
+  if (appStore.activeSpace === 'journal') {
+    ensureJournalSelection()
+  }
+  reportSyncFailure([entriesRes, statsRes, otdRes], silent)
+}
+
+export async function refreshLedgerDomain(silent = true) {
+  if (!appStore.isPaired) return
+  const pending = pendingIdsByDomain(appStore.outboxQueue)
+  const nowYm = beijingDateParts()
+  const since = buildLookbackSince(transactionsCursor)
+  const sameMonth =
+    appStore.selectedLedgerYear === nowYm.year && appStore.selectedLedgerMonth === nowYm.month
+  const [txRes, summaryRes, currentSummaryRes, statsRes] = await Promise.allSettled([
+    api.fetchTransactionsSync(since),
+    api.fetchTransactionSummary(appStore.selectedLedgerYear, appStore.selectedLedgerMonth),
+    sameMonth ? Promise.resolve(null) : api.fetchTransactionSummary(nowYm.year, nowYm.month),
+    api.fetchGlobalStats(),
+  ])
+  if (txRes.status === 'fulfilled') {
+    appStore.transactions = mergeSyncedTransactions(
+      appStore.transactions,
+      txRes.value.items,
+      Boolean(since),
+      pending.transactions,
+    )
+    transactionsCursor = advanceCursor(transactionsCursor, txRes.value.cursor)
+    schedulePersistSnapshot()
+  }
+  if (summaryRes.status === 'fulfilled') {
+    appStore.transactionSummary = summaryRes.value
+    if (sameMonth) appStore.currentMonthSummary = summaryRes.value
+  }
+  if (currentSummaryRes.status === 'fulfilled' && currentSummaryRes.value) {
+    appStore.currentMonthSummary = currentSummaryRes.value
+  }
+  if (statsRes.status === 'fulfilled') appStore.stats = statsRes.value
+  reportSyncFailure([txRes, summaryRes, currentSummaryRes, statsRes], silent)
+}
+
+export async function refreshInstallmentsDomain(silent = true) {
+  if (!appStore.isPaired) return
+  const [plansRes, channelsRes] = await Promise.allSettled([
+    api.fetchInstallmentPlans(),
+    api.fetchCreditChannels(),
+  ])
+  if (plansRes.status === 'fulfilled') appStore.installmentPlans = plansRes.value
+  if (channelsRes.status === 'fulfilled') appStore.creditChannels = channelsRes.value
+  schedulePersistSnapshot()
+  await refreshLedgerDomain(silent)
+  reportSyncFailure([plansRes, channelsRes], silent)
+}
+
+export async function refreshWishesDomain(
+  silent = true,
+  options?: { withLedger?: boolean; withEntries?: boolean },
+) {
+  if (!appStore.isPaired) return
+  const pending = pendingIdsByDomain(appStore.outboxQueue)
+  const since = buildLookbackSince(wishesCursor)
+  const [wishesRes] = await Promise.allSettled([api.fetchWishesSync(since)])
+  if (wishesRes.status === 'fulfilled') {
+    appStore.wishes = mergeSyncedWishes(
+      appStore.wishes,
+      wishesRes.value.items,
+      Boolean(since),
+      pending.wishes,
+    )
+    wishesCursor = advanceCursor(wishesCursor, wishesRes.value.cursor)
+    schedulePersistSnapshot()
+  }
+  if (options?.withEntries) {
+    await refreshEntriesDomain(silent)
+  }
+  if (options?.withLedger) {
+    await refreshLedgerDomain(silent)
+  }
+  reportSyncFailure([wishesRes], silent)
+}
+
+// ── 离线优先 CUD 与 Outbox 队列合并/刷新 ─────────────────────────────
+
+async function stageUploadFiles(files: StagedMediaFile[] | undefined): Promise<Attachment[]> {
+  if (!files?.length) return []
+  const uploaded: Attachment[] = []
+  for (const sf of files) {
+    const file = new File([sf.blob], sf.name || 'image.jpg', {
+      type: sf.type || 'image/jpeg',
+    })
+    const att = await api.uploadImageFile(file)
+    uploaded.push(att)
+  }
+  return uploaded
+}
+
+export async function saveEntryOfflineAware(params: {
+  editingId?: number | null
+  createPayload?: CreateEntryPayload
+  updatePayload?: UpdateEntryPayload
+  stagedFiles?: File[]
+}): Promise<{ entry: LifeEntry; queued: boolean }> {
+  const editingId = params.editingId ?? null
+  const stagedBlobs: StagedMediaFile[] = (params.stagedFiles ?? []).map((f) => ({
+    name: f.name,
+    type: f.type,
+    blob: f,
+  }))
+
+  const applyLocalAndQueue = async () => {
+    const tempId = editingId ?? nextTempId()
+    const payload = (editingId ? params.updatePayload : params.createPayload) ?? {}
+    const coalesceRes = coalesceOutboxQueue(appStore.outboxQueue, {
+      entityType: 'entry',
+      action: editingId && editingId > 0 ? 'UPDATE' : editingId && editingId < 0 ? 'UPDATE' : 'CREATE',
+      localId: tempId,
+      serverId: editingId && editingId > 0 ? editingId : undefined,
+      payload: payload as Record<string, unknown>,
+      stagedFiles: stagedBlobs.length ? stagedBlobs : undefined,
+    })
+    appStore.outboxQueue = coalesceRes.queue
+    await saveOutbox(coalesceRes.queue)
+
+    let entryObj: LifeEntry
+    if (editingId) {
+      const prev = appStore.entries.find((e) => e.id === editingId)
+      entryObj = {
+        ...(prev ?? {
+          id: editingId,
+          type: 'life',
+          title: '',
+          content: '',
+          occurred_at: new Date().toISOString(),
+          is_private: false,
+          attachments: [],
+        }),
+        ...(params.updatePayload ?? {}),
+      } as LifeEntry
+      appStore.entries = sortEntriesDesc(
+        appStore.entries.some((e) => e.id === editingId)
+          ? appStore.entries.map((e) => (e.id === editingId ? entryObj : e))
+          : [entryObj, ...appStore.entries],
+      )
+    } else {
+      const cp = params.createPayload!
+      entryObj = {
+        id: tempId,
+        type: cp.type,
+        category: cp.category,
+        title: cp.title,
+        content: cp.content,
+        occurred_at: cp.occurred_at,
+        location: cp.location,
+        wish_id: cp.wish_id,
+        is_private: Boolean(cp.is_private),
+        attachments: [],
+      }
+      appStore.entries = sortEntriesDesc([entryObj, ...appStore.entries])
+    }
+    schedulePersistSnapshot(true)
+    return { entry: entryObj, queued: true }
+  }
+
+  if (!appStore.isOnline) {
+    return applyLocalAndQueue()
+  }
+
+  try {
+    const uploaded = await stageUploadFiles(stagedBlobs)
+    const extraIds = uploaded.map((a) => a.id)
+    if (editingId && editingId > 0) {
+      const basePayload = { ...(params.updatePayload ?? {}) }
+      if (extraIds.length > 0) {
+        basePayload.attachment_ids = [...(basePayload.attachment_ids ?? []), ...extraIds]
+        basePayload.clear_attachments = false
+      }
+      const updated = await api.updateEntry(editingId, basePayload)
+      appStore.entries = sortEntriesDesc(
+        appStore.entries.some((e) => e.id === updated.id)
+          ? appStore.entries.map((e) => (e.id === updated.id ? updated : e))
+          : [updated, ...appStore.entries],
+      )
+      if (appStore.hydratedRemoteEntry?.id === updated.id) {
+        appStore.hydratedRemoteEntry = updated
+      }
+      schedulePersistSnapshot(true)
+      void refreshEntriesDomain(true)
+      return { entry: updated, queued: false }
+    }
+
+    const baseCreate = {
+      ...params.createPayload!,
+      attachment_ids: [...(params.createPayload?.attachment_ids ?? []), ...extraIds],
+      client_request_id: params.createPayload?.client_request_id || crypto.randomUUID(),
+    }
+    const created = await api.createEntry(baseCreate)
+    appStore.entries = sortEntriesDesc([
+      created,
+      ...appStore.entries.filter((e) => e.id !== created.id),
+    ])
+    schedulePersistSnapshot(true)
+    void refreshEntriesDomain(true)
+    return { entry: created, queued: false }
+  } catch (err) {
+    if (!isLikelyOfflineError(err)) throw err
+    return applyLocalAndQueue()
+  }
+}
+
+export async function deleteEntryOfflineAware(entry: LifeEntry): Promise<{ queued: boolean }> {
+  const applyLocalDelete = async () => {
+    const res = coalesceOutboxQueue(appStore.outboxQueue, {
+      entityType: 'entry',
+      action: 'DELETE',
+      localId: entry.id,
+      serverId: entry.id > 0 ? entry.id : undefined,
+    })
+    appStore.outboxQueue = res.queue
+    await saveOutbox(res.queue)
+    appStore.entries = appStore.entries.filter((e) => e.id !== entry.id)
+    if (appStore.selectedEntryId === entry.id) {
+      appStore.selectedEntryId = appStore.entries[0]?.id ?? null
+    }
+    schedulePersistSnapshot(true)
+    return { queued: !res.removedLocalOnly }
+  }
+
+  if (entry.id < 0 || !appStore.isOnline) {
+    return applyLocalDelete()
+  }
+
+  try {
+    await api.deleteEntry(entry.id)
+    appStore.entries = appStore.entries.filter((e) => e.id !== entry.id)
+    if (appStore.selectedEntryId === entry.id) {
+      appStore.selectedEntryId = appStore.entries[0]?.id ?? null
+    }
+    schedulePersistSnapshot(true)
+    void refreshEntriesDomain(true)
+    return { queued: false }
+  } catch (err) {
+    if (!isLikelyOfflineError(err)) throw err
+    return applyLocalDelete()
+  }
+}
+
+export async function saveTransactionOfflineAware(params: {
+  editingId?: number | null
+  payload: CreateTransactionPayload
+}): Promise<{ tx: Transaction; queued: boolean }> {
+  const editingId = params.editingId ?? null
+
+  const applyLocalAndQueue = async () => {
+    const tempId = editingId ?? nextTempId()
+    const res = coalesceOutboxQueue(appStore.outboxQueue, {
+      entityType: 'transaction',
+      action: editingId ? 'UPDATE' : 'CREATE',
+      localId: tempId,
+      serverId: editingId && editingId > 0 ? editingId : undefined,
+      payload: params.payload as unknown as Record<string, unknown>,
+    })
+    appStore.outboxQueue = res.queue
+    await saveOutbox(res.queue)
+
+    const txObj: Transaction = {
+      ...(editingId ? appStore.transactions.find((t) => t.id === editingId) : undefined),
+      ...params.payload,
+      id: tempId,
+    }
+    appStore.transactions = sortTransactionsDesc(
+      appStore.transactions.some((t) => t.id === tempId)
+        ? appStore.transactions.map((t) => (t.id === tempId ? txObj : t))
+        : [txObj, ...appStore.transactions],
+    )
+    schedulePersistSnapshot(true)
+    return { tx: txObj, queued: true }
+  }
+
+  if (!appStore.isOnline) {
+    return applyLocalAndQueue()
+  }
+
+  try {
+    const saved =
+      editingId && editingId > 0
+        ? await api.updateTransaction(editingId, params.payload)
+        : await api.createTransaction({
+            ...params.payload,
+            client_request_id: params.payload.client_request_id || crypto.randomUUID(),
+          })
+    appStore.transactions = sortTransactionsDesc([
+      saved,
+      ...appStore.transactions.filter((t) => t.id !== saved.id),
+    ])
+    schedulePersistSnapshot(true)
+    void refreshLedgerDomain(true)
+    return { tx: saved, queued: false }
+  } catch (err) {
+    if (!isLikelyOfflineError(err)) throw err
+    return applyLocalAndQueue()
+  }
+}
+
+export async function deleteTransactionOfflineAware(tx: Transaction): Promise<{ queued: boolean }> {
+  const applyLocalDelete = async () => {
+    const res = coalesceOutboxQueue(appStore.outboxQueue, {
+      entityType: 'transaction',
+      action: 'DELETE',
+      localId: tx.id,
+      serverId: tx.id > 0 ? tx.id : undefined,
+    })
+    appStore.outboxQueue = res.queue
+    await saveOutbox(res.queue)
+    appStore.transactions = appStore.transactions.filter((t) => t.id !== tx.id)
+    schedulePersistSnapshot(true)
+    return { queued: !res.removedLocalOnly }
+  }
+
+  if (tx.id < 0 || !appStore.isOnline) {
+    return applyLocalDelete()
+  }
+
+  try {
+    await api.deleteTransaction(tx.id)
+    appStore.transactions = appStore.transactions.filter((t) => t.id !== tx.id)
+    schedulePersistSnapshot(true)
+    void refreshLedgerDomain(true)
+    return { queued: false }
+  } catch (err) {
+    if (!isLikelyOfflineError(err)) throw err
+    return applyLocalDelete()
+  }
+}
+
+export async function saveWishOfflineAware(params: {
+  editingId?: number | null
+  payload: CreateWishPayload
+  stagedFiles?: File[]
+}): Promise<{ wish: Wish; queued: boolean }> {
+  const editingId = params.editingId ?? null
+  const stagedBlobs: StagedMediaFile[] = (params.stagedFiles ?? []).map((f) => ({
+    name: f.name,
+    type: f.type,
+    blob: f,
+  }))
+
+  const applyLocalAndQueue = async () => {
+    const tempId = editingId ?? nextTempId()
+    const res = coalesceOutboxQueue(appStore.outboxQueue, {
+      entityType: 'wish',
+      action: editingId ? 'UPDATE' : 'CREATE',
+      localId: tempId,
+      serverId: editingId && editingId > 0 ? editingId : undefined,
+      payload: params.payload as unknown as Record<string, unknown>,
+      stagedFiles: stagedBlobs.length ? stagedBlobs : undefined,
+    })
+    appStore.outboxQueue = res.queue
+    await saveOutbox(res.queue)
+
+    const prev = editingId ? appStore.wishes.find((w) => w.id === editingId) : undefined
+    const wishObj: Wish = {
+      id: tempId,
+      title: params.payload.title,
+      kind: params.payload.kind,
+      note: params.payload.note,
+      spec: params.payload.spec,
+      budget: params.payload.budget,
+      actual_cost: prev?.actual_cost ?? 0,
+      target_date: params.payload.target_date,
+      planted_at: params.payload.planted_at,
+      status: prev?.status ?? 'wanting',
+      is_private: Boolean(params.payload.is_private),
+      attachments: prev?.attachments ?? [],
+      created_at: prev?.created_at ?? new Date().toISOString(),
+    }
+    appStore.wishes = sortWishesDesc(
+      appStore.wishes.some((w) => w.id === tempId)
+        ? appStore.wishes.map((w) => (w.id === tempId ? wishObj : w))
+        : [wishObj, ...appStore.wishes],
+    )
+    schedulePersistSnapshot(true)
+    return { wish: wishObj, queued: true }
+  }
+
+  if (!appStore.isOnline) {
+    return applyLocalAndQueue()
+  }
+
+  try {
+    const uploaded = await stageUploadFiles(stagedBlobs)
+    const extraIds = uploaded.map((a) => a.id)
+    const payloadWithAttachments: CreateWishPayload = {
+      ...params.payload,
+      attachment_ids: extraIds.length
+        ? [...(params.payload.attachment_ids ?? []), ...extraIds]
+        : params.payload.attachment_ids,
+    }
+    const saved =
+      editingId && editingId > 0
+        ? await api.updateWish(editingId, payloadWithAttachments)
+        : await api.createWish({
+            ...payloadWithAttachments,
+            client_request_id: params.payload.client_request_id || crypto.randomUUID(),
+          })
+    appStore.wishes = sortWishesDesc([
+      saved,
+      ...appStore.wishes.filter((w) => w.id !== saved.id),
+    ])
+    schedulePersistSnapshot(true)
+    void refreshWishesDomain(true)
+    return { wish: saved, queued: false }
+  } catch (err) {
+    if (!isLikelyOfflineError(err)) throw err
+    return applyLocalAndQueue()
+  }
+}
+
+export async function deleteWishOfflineAware(wish: Wish): Promise<{ queued: boolean }> {
+  const applyLocalDelete = async () => {
+    const res = coalesceOutboxQueue(appStore.outboxQueue, {
+      entityType: 'wish',
+      action: 'DELETE',
+      localId: wish.id,
+      serverId: wish.id > 0 ? wish.id : undefined,
+    })
+    appStore.outboxQueue = res.queue
+    await saveOutbox(res.queue)
+    appStore.wishes = appStore.wishes.filter((w) => w.id !== wish.id)
+    schedulePersistSnapshot(true)
+    return { queued: !res.removedLocalOnly }
+  }
+
+  if (wish.id < 0 || !appStore.isOnline) {
+    return applyLocalDelete()
+  }
+
+  try {
+    await api.deleteWish(wish.id)
+    appStore.wishes = appStore.wishes.filter((w) => w.id !== wish.id)
+    schedulePersistSnapshot(true)
+    void refreshWishesDomain(true)
+    return { queued: false }
+  } catch (err) {
+    if (!isLikelyOfflineError(err)) throw err
+    return applyLocalDelete()
+  }
+}
+
+export async function flushOutbox(): Promise<void> {
+  if (!appStore.isPaired || appStore.isFlushingOutbox || !appStore.isOnline) return
+  if (appStore.outboxQueue.length === 0) return
+
+  appStore.isFlushingOutbox = true
+  try {
+    let queue = [...appStore.outboxQueue]
+    let syncedCount = 0
+
+    for (let i = 0; i < queue.length; ) {
+      const ev = queue[i]
+      try {
+        if (ev.op === 'PENDING_DELETE') {
+          if (ev.serverId && ev.serverId > 0) {
+            if (ev.entityType === 'entry') await api.deleteEntry(ev.serverId)
+            else if (ev.entityType === 'transaction') await api.deleteTransaction(ev.serverId)
+            else if (ev.entityType === 'wish') await api.deleteWish(ev.serverId)
+          }
+        } else {
+          // media-before-entity: 先把暂存图片上传并拿到 attachment_ids
+          const uploaded = await stageUploadFiles(ev.stagedFiles)
+          const uploadedIds = uploaded.map((a) => a.id)
+
+          if (ev.entityType === 'entry') {
+            if (ev.op === 'PENDING_CREATE') {
+              const p = ev.payload as unknown as CreateEntryPayload
+              const created = await api.createEntry({
+                ...p,
+                attachment_ids: [...(p.attachment_ids ?? []), ...uploadedIds],
+                client_request_id: ev.clientRequestId,
+              })
+              appStore.entries = sortEntriesDesc([
+                created,
+                ...appStore.entries.filter((e) => e.id !== ev.localId && e.id !== created.id),
+              ])
+              if (appStore.selectedEntryId === ev.localId) {
+                appStore.selectedEntryId = created.id
+              }
+            } else if (ev.serverId) {
+              const p = ev.payload as unknown as UpdateEntryPayload
+              const updated = await api.updateEntry(ev.serverId, {
+                ...p,
+                attachment_ids: uploadedIds.length
+                  ? [...(p.attachment_ids ?? []), ...uploadedIds]
+                  : p.attachment_ids,
+                clear_attachments: uploadedIds.length ? false : p.clear_attachments,
+              })
+              appStore.entries = sortEntriesDesc(
+                appStore.entries.map((e) => (e.id === updated.id ? updated : e)),
+              )
+            }
+          } else if (ev.entityType === 'transaction') {
+            const p = ev.payload as unknown as CreateTransactionPayload
+            if (ev.op === 'PENDING_CREATE') {
+              const created = await api.createTransaction({
+                ...p,
+                client_request_id: ev.clientRequestId,
+              })
+              appStore.transactions = sortTransactionsDesc([
+                created,
+                ...appStore.transactions.filter((t) => t.id !== ev.localId && t.id !== created.id),
+              ])
+            } else if (ev.serverId) {
+              const updated = await api.updateTransaction(ev.serverId, p)
+              appStore.transactions = sortTransactionsDesc(
+                appStore.transactions.map((t) => (t.id === updated.id ? updated : t)),
+              )
+            }
+          } else if (ev.entityType === 'wish') {
+            const p = ev.payload as unknown as CreateWishPayload
+            if (ev.op === 'PENDING_CREATE') {
+              const created = await api.createWish({
+                ...p,
+                attachment_ids: uploadedIds.length
+                  ? [...(p.attachment_ids ?? []), ...uploadedIds]
+                  : p.attachment_ids,
+                client_request_id: ev.clientRequestId,
+              })
+              appStore.wishes = sortWishesDesc([
+                created,
+                ...appStore.wishes.filter((w) => w.id !== ev.localId && w.id !== created.id),
+              ])
+            } else if (ev.serverId) {
+              const updated = await api.updateWish(ev.serverId, {
+                ...p,
+                attachment_ids: uploadedIds.length
+                  ? [...(p.attachment_ids ?? []), ...uploadedIds]
+                  : p.attachment_ids,
+              })
+              appStore.wishes = sortWishesDesc(
+                appStore.wishes.map((w) => (w.id === updated.id ? updated : w)),
+              )
+            }
+          }
+        }
+
+        queue.splice(i, 1)
+        syncedCount += 1
+        appStore.outboxQueue = [...queue]
+        await saveOutbox(appStore.outboxQueue)
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '离线变更同步失败'
+        queue[i] = {
+          ...ev,
+          retryCount: ev.retryCount + 1,
+          lastError: msg,
+        }
+        appStore.outboxQueue = [...queue]
+        await saveOutbox(appStore.outboxQueue)
+        if (isLikelyOfflineError(err)) {
+          break
+        }
+        i += 1
+      }
+    }
+
+    if (syncedCount > 0) {
+      schedulePersistSnapshot(true)
+      showToast(`已同步 ${syncedCount} 条离线暂存记录`)
+    }
+  } finally {
+    appStore.isFlushingOutbox = false
+  }
+}
+
 export function refreshIfStale(maxAgeMs = 20 * 60 * 1000) {
   if (!appStore.isPaired || appStore.isLoading) return
   if (Date.now() - lastSyncedAt > maxAgeMs) {
@@ -657,8 +1688,18 @@ export function refreshIfStale(maxAgeMs = 20 * 60 * 1000) {
 export async function refreshMonthlySummary(year: number, month: number) {
   appStore.selectedLedgerYear = year
   appStore.selectedLedgerMonth = month
+  const seq = ++summaryReqSeq
+  summaryAbortController?.abort()
+  const controller = new AbortController()
+  summaryAbortController = controller
   try {
-    appStore.transactionSummary = await api.fetchTransactionSummary(year, month)
+    const summary = await api.fetchTransactionSummary(year, month, controller.signal)
+    if (seq !== summaryReqSeq || controller.signal.aborted) return
+    appStore.transactionSummary = summary
+    const nowYm = beijingDateParts()
+    if (year === nowYm.year && month === nowYm.month) {
+      appStore.currentMonthSummary = summary
+    }
   } catch {
     // keep prior summary
   }

@@ -116,4 +116,32 @@ describe('ApiClient transport & sync protocol', () => {
     ac.abort()
     await expect(promise).rejects.toThrow('请求已取消')
   })
+
+  it('sends credit channel & category CRUD requests with auth header', async () => {
+    const calls: Array<{ url: string; method: string; body: string }> = []
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({
+        url: String(input),
+        method: init?.method || 'GET',
+        body: String(init?.body || ''),
+      })
+      return new Response(
+        JSON.stringify({
+          code: 0,
+          data: { id: 1, name: 'Test', code: 'tst', repayment_day: 15 },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )
+    }) as typeof fetch
+
+    const client = new ApiClient()
+    client.setConfig('https://leaf.example.com', 'tok-1')
+    await client.createCreditChannel({ name: '招行', repayment_day: 15, code: 'cmb' })
+    await client.createCategoryOption({ scope: 'expense', name: '宠物', keywords: '猫粮' })
+
+    expect(calls[0].url).toBe('https://leaf.example.com/api/v1/credit-channels')
+    expect(calls[0].method).toBe('POST')
+    expect(calls[1].url).toBe('https://leaf.example.com/api/v1/categories')
+    expect(JSON.parse(calls[1].body)).toEqual({ scope: 'expense', name: '宠物', keywords: '猫粮' })
+  })
 })

@@ -5,6 +5,8 @@ import type {
   AuthSessionResponse,
   BatchSignItem,
   CategoryOption,
+  CategoryRule,
+  CategoryScope,
   ConfirmPairingResponse,
   CreateEntryPayload,
   CreateTransactionPayload,
@@ -399,6 +401,54 @@ export class ApiClient {
     return { items, byScope }
   }
 
+  createCategoryOption(data: {
+    scope: CategoryScope
+    name: string
+    group_name?: string
+    keywords?: string
+    sort_order?: number
+  }): Promise<CategoryOption> {
+    return this.request('/api/v1/categories', { method: 'POST', body: data })
+  }
+
+  updateCategoryOption(
+    id: number,
+    data: {
+      name?: string
+      group_name?: string
+      keywords?: string
+      sort_order?: number
+      rename_records?: boolean
+    },
+  ): Promise<CategoryOption> {
+    return this.request(`/api/v1/categories/${id}`, { method: 'PUT', body: data })
+  }
+
+  async deleteCategoryOption(id: number, migrateTo?: string): Promise<void> {
+    await this.request(`/api/v1/categories/${id}`, {
+      method: 'DELETE',
+      query: migrateTo ? { migrate_to: migrateTo } : undefined,
+    })
+  }
+
+  fetchCategoryRules(): Promise<CategoryRule[]> {
+    return this.request('/api/v1/category-rules')
+  }
+
+  upsertCategoryRule(data: {
+    tx_type: 'expense' | 'income'
+    match_key?: string
+    display_name: string
+    category: string
+    source?: 'learned' | 'manual'
+  }): Promise<CategoryRule> {
+    return this.request('/api/v1/category-rules', { method: 'PUT', body: data })
+  }
+
+  async deleteCategoryRule(id: number): Promise<void> {
+    await this.request(`/api/v1/category-rules/${id}`, { method: 'DELETE' })
+  }
+
   async signFilesBatch(keys: string[]): Promise<BatchSignItem[]> {
     if (!keys.length) return []
     const res = await this.request<{ items?: BatchSignItem[] }>('/api/v1/files/sign-batch', {
@@ -525,6 +575,23 @@ export class ApiClient {
 
   fetchCreditChannels(): Promise<CreditChannel[]> {
     return this.request('/api/v1/credit-channels')
+  }
+
+  createCreditChannel(data: {
+    name: string
+    repayment_day: number
+    code?: string
+    color?: string
+  }): Promise<CreditChannel> {
+    return this.request('/api/v1/credit-channels', { method: 'POST', body: data })
+  }
+
+  updateCreditChannel(id: number, data: Partial<CreditChannel>): Promise<CreditChannel> {
+    return this.request(`/api/v1/credit-channels/${id}`, { method: 'PUT', body: data })
+  }
+
+  async deleteCreditChannel(id: number): Promise<void> {
+    await this.request(`/api/v1/credit-channels/${id}`, { method: 'DELETE' })
   }
 
   fetchInstallmentPlans(status?: string): Promise<InstallmentPlanSummary[]> {

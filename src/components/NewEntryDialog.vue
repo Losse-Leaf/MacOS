@@ -2,23 +2,15 @@
 import { ref } from 'vue'
 import { Check, ImagePlus, Lock, MapPin, Navigation, X } from 'lucide-vue-next'
 import { useModalDialog } from '../composables/useModalDialog'
-import { api } from '../services/api'
+import { usePhotoComposer } from '../composables/usePhotoComposer'
 import { appStore, mediaUrl, saveEntryOfflineAware, selectSpace, showToast } from '../stores/appStore'
-import type { Attachment, EntryCategory } from '../types/api'
-import { extractPhotoExif, reverseGeocodeCoordinates } from '../utils/exifReader'
+import type { EntryCategory } from '../types/api'
 import {
   ALL_ENTRY_CATEGORIES,
   datetimeLocalToBeijingISO,
   toBackendCategory,
   toDatetimeLocalValue,
 } from '../utils/format'
-import { compressClientImage } from '../utils/imageCompressor'
-
-interface StagedLocalPhoto {
-  id: string
-  file: File
-  previewUrl: string
-}
 
 const dialogRef = ref<HTMLDialogElement | null>(null)
 const titleInput = ref('')
@@ -28,32 +20,30 @@ const locationInput = ref('')
 const occurredLocal = ref(toDatetimeLocalValue())
 const occurredTouched = ref(false)
 const isPrivate = ref(false)
-const attachments = ref<Attachment[]>([])
-const stagedPhotos = ref<StagedLocalPhoto[]>([])
-const sessionUploadedKeys = new Set<string>()
-const exifCoords = ref<{ lat: number; lon: number } | null>(null)
-const isGeocoding = ref(false)
-const isUploading = ref(false)
 const isSaving = ref(false)
 const errorMsg = ref('')
 const fileInputRef = ref<HTMLInputElement | null>(null)
 const isDragOver = ref(false)
 
-function revokeStagedUrls() {
-  for (const item of stagedPhotos.value) {
-    URL.revokeObjectURL(item.previewUrl)
-  }
-  stagedPhotos.value = []
-}
-
-function cleanupUncommittedUploads() {
-  if (sessionUploadedKeys.size > 0) {
-    const keys = Array.from(sessionUploadedKeys)
-    sessionUploadedKeys.clear()
-    void api.cleanupUploads(keys)
-  }
-  revokeStagedUrls()
-}
+const {
+  attachments,
+  stagedPhotos,
+  exifCoords,
+  isGeocoding,
+  isUploading,
+  resetComposerMedia,
+  cleanupUncommittedUploads,
+  markCommitted,
+  resolveExifLocation,
+  handleFiles,
+  removeUploadedAttachment,
+  removeStagedPhoto,
+} = usePhotoComposer({
+  occurredLocal,
+  occurredTouched,
+  locationInput,
+  errorMsg,
+})
 
 const { closeModal, handleCancel } = useModalDialog(
   dialogRef,
@@ -64,8 +54,6 @@ const { closeModal, handleCancel } = useModalDialog(
   },
   {
     onOpen: () => {
-      sessionUploadedKeys.clear()
-      revokeStagedUrls()
       titleInput.value = ''
       contentInput.value = ''
       category.value = 'daily'
@@ -73,8 +61,7 @@ const { closeModal, handleCancel } = useModalDialog(
       occurredLocal.value = toDatetimeLocalValue()
       occurredTouched.value = false
       isPrivate.value = appStore.activeSpace === 'journal' && appStore.journalFilter === 'private'
-      attachments.value = []
-      exifCoords.value = null
+      resetComposerMedia()
       errorMsg.value = ''
     },
     canClose: () => !isSaving.value,
@@ -90,84 +77,6 @@ function handleDialogKeydown(e: KeyboardEvent) {
     e.preventDefault()
     closeModal()
   }
-}
-
-async function resolveExifLocation() {
-  if (!exifCoords.value || isGeocoding.value) return
-  isGeocoding.value = true
-  try {
-    const place = await reverseGeocodeCoordinates(exifCoords.value.lat, exifCoords.value.lon)
-    if (place) {
-      locationInput.value = place
-      showToast(`已填入照片拍摄地：${place}`)
-    } else {
-      showToast('未能从坐标解析出具体地名', true)
-    }
-  } finally {
-    isGeocoding.value = false
-  }
-}
-
-async function handleFiles(files: FileList | File[]) {
-  const imgs = Array.from(files).filter((f) => f.type.startsWith('image/'))
-  if (!imgs.length) return
-  isUploading.value = true
-  errorMsg.value = ''
-  try {
-    for (const rawFile of imgs) {
-      const exif = await extractPhotoExif(rawFile)
-      if (exif.occurredAt && !occurredTouched.value) {
-        occurredLocal.value = toDatetimeLocalValue(exif.occurredAt)
-      }
-      if (
-        typeof exif.latitude === 'number' &&
-        typeof exif.longitude === 'number' &&
-        !exifCoords.value
-      ) {
-        exifCoords.value = { lat: exif.latitude, lon: exif.longitude }
-      }
-
-      const compressed = await compressClientImage(rawFile)
-      if (!appStore.isOnline) {
-        stagedPhotos.value.push({
-          id: crypto.randomUUID(),
-          file: compressed,
-          previewUrl: URL.createObjectURL(compressed),
-        })
-        continue
-      }
-      try {
-        const uploaded = await api.uploadImageFile(compressed)
-        attachments.value.push(uploaded)
-        if (uploaded.object_key) {
-          sessionUploadedKeys.add(uploaded.object_key)
-        }
-      } catch {
-        stagedPhotos.value.push({
-          id: crypto.randomUUID(),
-          file: compressed,
-          previewUrl: URL.createObjectURL(compressed),
-        })
-      }
-    }
-  } catch (err) {
-    errorMsg.value = err instanceof Error ? err.message : '图片处理失败'
-  } finally {
-    isUploading.value = false
-  }
-}
-
-function removeUploadedAttachment(idx: number) {
-  const [removed] = attachments.value.splice(idx, 1)
-  if (removed?.object_key && sessionUploadedKeys.has(removed.object_key)) {
-    sessionUploadedKeys.delete(removed.object_key)
-    void api.cleanupUploads([removed.object_key])
-  }
-}
-
-function removeStagedPhoto(idx: number) {
-  const [removed] = stagedPhotos.value.splice(idx, 1)
-  if (removed) URL.revokeObjectURL(removed.previewUrl)
 }
 
 function handlePaste(e: ClipboardEvent) {
@@ -212,8 +121,7 @@ async function submit() {
       stagedFiles: stagedPhotos.value.map((s) => s.file),
     })
 
-    sessionUploadedKeys.clear()
-    revokeStagedUrls()
+    markCommitted()
     selectSpace('journal', { journalFilter: 'all' })
     appStore.selectedEntryId = res.entry.id
     closeModal()

@@ -10,7 +10,7 @@ export const MAC_INSTALL_COMMAND =
 
 const LAST_CHECK_AT_KEY = 'looseleaf_mac_update_last_check_at'
 const CHECK_THROTTLE_MS = 24 * 60 * 60 * 1000
-const FALLBACK_VERSION = pkg.version || '4.8.0'
+const FALLBACK_VERSION = pkg.version || '4.9.0'
 
 export interface GitHubReleaseAsset {
   name: string
@@ -117,15 +117,32 @@ export function parseChecksumText(text: string, assetName = ''): string | null {
   return null
 }
 
+let systemArchHint: 'arm64' | 'x86_64' | null = null
+
 function isAllowedReleaseAssetUrl(rawUrl: string | null | undefined): boolean {
   if (!rawUrl) return false
-  return (
-    rawUrl.startsWith(`https://github.com/${MAC_REPO}/releases/download/`) ||
-    rawUrl.startsWith('https://objects.githubusercontent.com/')
-  )
+  try {
+    const parsed = new URL(rawUrl.trim())
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return false
+    if (parsed.pathname.split('/').some((seg) => seg === '..')) return false
+    if (parsed.hostname === 'github.com') {
+      return parsed.pathname.startsWith(`/${MAC_REPO}/releases/download/`)
+    }
+    return (
+      parsed.hostname === 'objects.githubusercontent.com' ||
+      parsed.hostname === 'release-assets.githubusercontent.com'
+    )
+  } catch {
+    return false
+  }
+}
+
+export function setUpdaterArchHintForTest(arch: 'arm64' | 'x86_64' | null): void {
+  systemArchHint = arch
 }
 
 function detectPreferredArchHint(): 'arm64' | 'x86_64' {
+  if (systemArchHint) return systemArchHint
   if (typeof navigator !== 'undefined') {
     const ua = (navigator.userAgent || '').toLowerCase()
     const uaDataArch = (navigator as unknown as { userAgentData?: { architecture?: string } }).userAgentData
@@ -209,9 +226,18 @@ export async function initUpdater(): Promise<void> {
 
   try {
     const { invoke } = await import('@tauri-apps/api/core')
-    const ver = await invoke<string>('get_app_version')
+    const [ver, arch] = await Promise.all([
+      invoke<string>('get_app_version'),
+      invoke<string>('get_system_arch').catch(() => ''),
+    ])
     if (ver && ver.trim()) {
       updaterState.currentVersion = ver.trim()
+    }
+    const normArch = arch.trim().toLowerCase()
+    if (normArch === 'x86_64' || normArch === 'x64') {
+      systemArchHint = 'x86_64'
+    } else if (normArch === 'aarch64' || normArch === 'arm64') {
+      systemArchHint = 'arm64'
     }
   } catch {
     // keep fallback version

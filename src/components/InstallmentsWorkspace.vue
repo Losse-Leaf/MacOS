@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { CalendarClock, CheckCircle2, ChevronDown, ChevronRight, Layers, Plus, RotateCcw, Trash2 } from 'lucide-vue-next'
+import { CalendarClock, CheckCircle2, ChevronDown, ChevronRight, CreditCard, Layers, Plus, RotateCcw, Trash2 } from 'lucide-vue-next'
 import { useAnimatedNumber } from '../composables/useAnimatedNumber'
 import { api } from '../services/api'
 import { appStore, refreshInstallmentsDomain, showToast } from '../stores/appStore'
@@ -225,14 +225,25 @@ async function submitNewPlan() {
           </p>
         </div>
 
-        <button
-          type="button"
-          class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[var(--accent-warm)] text-white text-[12.5px] font-medium cursor-pointer hover:opacity-92 active:scale-[0.98] transition-all"
-          @click="openCreateForm"
-        >
-          <Plus class="w-3.5 h-3.5 transition-transform duration-200" :class="{ 'rotate-45': showCreateForm }" />
-          <span>{{ showCreateForm ? '收起表单' : '新建分期' }}</span>
-        </button>
+        <div class="flex items-center gap-2">
+          <button
+            type="button"
+            class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--paper-subtle)] hover:bg-[var(--paper-elevated)] border border-[var(--border-subtle)] text-[12px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer transition-colors"
+            @click="appStore.showCreditChannelsModal = true"
+          >
+            <CreditCard class="w-3.5 h-3.5 text-[var(--accent-warm)]" />
+            <span>分期渠道</span>
+          </button>
+
+          <button
+            type="button"
+            class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[var(--accent-warm)] text-white text-[12.5px] font-medium cursor-pointer hover:opacity-92 active:scale-[0.98] transition-all"
+            @click="openCreateForm"
+          >
+            <Plus class="w-3.5 h-3.5 transition-transform duration-200" :class="{ 'rotate-45': showCreateForm }" />
+            <span>{{ showCreateForm ? '收起表单' : '新建分期' }}</span>
+          </button>
+        </div>
       </div>
 
       <!-- 4 联可视化还款 Cockpit + 平滑折叠创建表单（包裹同一 flex-col，避免闭合时产生双倍 gap） -->

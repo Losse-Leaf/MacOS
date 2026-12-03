@@ -346,15 +346,28 @@ export interface InstallmentPlanDetail {
   overdue_days: number
 }
 
+export type CategoryScope = 'expense' | 'income' | 'payment'
+
 export interface CategoryOption {
   id: number
-  scope: 'expense' | 'income' | 'payment' | string
+  scope: CategoryScope | string
   name: string
   group_name?: string
   keywords?: string
   sort_order: number
   is_builtin: boolean
   usage_count?: number
+}
+
+export interface CategoryRule {
+  id: number
+  tx_type: 'expense' | 'income' | string
+  match_key: string
+  display_name: string
+  category: string
+  hit_count: number
+  source: 'learned' | 'manual' | string
+  updated_at?: string
 }
 
 export interface WishesListResponse {

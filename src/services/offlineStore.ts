@@ -39,6 +39,7 @@ export interface OutboxEvent {
   updatedAt: string
   retryCount: number
   lastError?: string
+  needsAttention?: boolean
 }
 
 export interface OfflineSnapshot {
@@ -246,11 +247,14 @@ function getIndexedDB(): IDBFactory | null {
   return null
 }
 
+let cachedDbPromise: Promise<IDBDatabase | null> | null = null
+
 function openOfflineDb(): Promise<IDBDatabase | null> {
+  if (cachedDbPromise) return cachedDbPromise
   const idb = getIndexedDB()
   if (!idb) return Promise.resolve(null)
 
-  return new Promise((resolve) => {
+  cachedDbPromise = new Promise((resolve) => {
     try {
       const req = idb.open(DB_NAME, DB_VERSION)
       req.onupgradeneeded = () => {
@@ -262,17 +266,47 @@ function openOfflineDb(): Promise<IDBDatabase | null> {
           db.createObjectStore(STORE_OUTBOX)
         }
       }
-      req.onsuccess = () => resolve(req.result)
-      req.onerror = () => resolve(null)
-      req.onblocked = () => resolve(null)
+      req.onsuccess = () => {
+        const db = req.result
+        db.onversionchange = () => {
+          db.close()
+          cachedDbPromise = null
+        }
+        db.onclose = () => {
+          cachedDbPromise = null
+        }
+        resolve(db)
+      }
+      req.onerror = () => {
+        cachedDbPromise = null
+        resolve(null)
+      }
+      req.onblocked = () => {
+        cachedDbPromise = null
+        resolve(null)
+      }
     } catch {
+      cachedDbPromise = null
       resolve(null)
     }
   })
+  return cachedDbPromise
 }
 
-function sanitizeForIDB<T>(val: T): T {
-  return JSON.parse(JSON.stringify(val)) as T
+function toPlainCloneable<T>(val: T): T {
+  if (val === null || typeof val !== 'object') return val
+  if (typeof Blob !== 'undefined' && val instanceof Blob) return val
+  if (val instanceof Date) return new Date(val.getTime()) as unknown as T
+  if (Array.isArray(val)) {
+    return val.map((item) => toPlainCloneable(item)) as unknown as T
+  }
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+    if (v !== undefined && typeof v !== 'function') {
+      out[k] = toPlainCloneable(v)
+    }
+  }
+  return out as T
 }
 
 export async function loadSnapshot(): Promise<OfflineSnapshot | null> {
@@ -292,19 +326,15 @@ export async function loadSnapshot(): Promise<OfflineSnapshot | null> {
         }
       }
       req.onerror = () => resolve(null)
-      tx.oncomplete = () => db.close()
-      tx.onabort = () => db.close()
     } catch {
-      try {
-        db.close()
-      } catch {}
+      cachedDbPromise = null
       resolve(null)
     }
   })
 }
 
 export async function saveSnapshot(snapshot: OfflineSnapshot): Promise<void> {
-  const plain = sanitizeForIDB(snapshot)
+  const plain = toPlainCloneable(snapshot)
   memorySnapshot = plain
   const db = await openOfflineDb()
   if (!db) return
@@ -313,22 +343,11 @@ export async function saveSnapshot(snapshot: OfflineSnapshot): Promise<void> {
     try {
       const tx = db.transaction(STORE_SNAPSHOT, 'readwrite')
       tx.objectStore(STORE_SNAPSHOT).put(plain, SNAPSHOT_KEY)
-      tx.oncomplete = () => {
-        db.close()
-        resolve()
-      }
-      tx.onerror = () => {
-        db.close()
-        resolve()
-      }
-      tx.onabort = () => {
-        db.close()
-        resolve()
-      }
+      tx.oncomplete = () => resolve()
+      tx.onerror = () => resolve()
+      tx.onabort = () => resolve()
     } catch {
-      try {
-        db.close()
-      } catch {}
+      cachedDbPromise = null
       resolve()
     }
   })
@@ -347,22 +366,18 @@ export async function loadOutbox(): Promise<OutboxEvent[]> {
         resolve(Array.isArray(val) ? (val as OutboxEvent[]) : [])
       }
       req.onerror = () => resolve([])
-      tx.oncomplete = () => db.close()
-      tx.onabort = () => db.close()
     } catch {
-      try {
-        db.close()
-      } catch {}
+      cachedDbPromise = null
       resolve([])
     }
   })
 }
 
 export async function saveOutbox(queue: OutboxEvent[]): Promise<void> {
-  // StagedMediaFile Blobs 是 structured-clone 原生支持的，保留 blob 引用不能 JSON.stringify
+  // StagedMediaFile Blobs 是 structured-clone 原生支持的，保留 blob 引用
   const cloneable: OutboxEvent[] = queue.map((ev) => ({
     ...ev,
-    payload: sanitizeForIDB(ev.payload),
+    payload: toPlainCloneable(ev.payload),
     stagedFiles: ev.stagedFiles?.map((sf) => ({
       name: sf.name,
       type: sf.type,
@@ -377,22 +392,11 @@ export async function saveOutbox(queue: OutboxEvent[]): Promise<void> {
     try {
       const tx = db.transaction(STORE_OUTBOX, 'readwrite')
       tx.objectStore(STORE_OUTBOX).put(cloneable, OUTBOX_KEY)
-      tx.oncomplete = () => {
-        db.close()
-        resolve()
-      }
-      tx.onerror = () => {
-        db.close()
-        resolve()
-      }
-      tx.onabort = () => {
-        db.close()
-        resolve()
-      }
+      tx.oncomplete = () => resolve()
+      tx.onerror = () => resolve()
+      tx.onabort = () => resolve()
     } catch {
-      try {
-        db.close()
-      } catch {}
+      cachedDbPromise = null
       resolve()
     }
   })
@@ -409,22 +413,11 @@ export async function clearOfflineStore(): Promise<void> {
       const tx = db.transaction([STORE_SNAPSHOT, STORE_OUTBOX], 'readwrite')
       tx.objectStore(STORE_SNAPSHOT).delete(SNAPSHOT_KEY)
       tx.objectStore(STORE_OUTBOX).delete(OUTBOX_KEY)
-      tx.oncomplete = () => {
-        db.close()
-        resolve()
-      }
-      tx.onerror = () => {
-        db.close()
-        resolve()
-      }
-      tx.onabort = () => {
-        db.close()
-        resolve()
-      }
+      tx.oncomplete = () => resolve()
+      tx.onerror = () => resolve()
+      tx.onabort = () => resolve()
     } catch {
-      try {
-        db.close()
-      } catch {}
+      cachedDbPromise = null
       resolve()
     }
   })

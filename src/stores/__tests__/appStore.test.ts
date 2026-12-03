@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { api } from '../../services/api'
+import { api, ApiError } from '../../services/api'
 import { clearCredentials, saveCredentials } from '../../services/credentials'
 import { clearOfflineStore, loadOutbox, saveOutbox, saveSnapshot } from '../../services/offlineStore'
 import {
@@ -16,6 +16,7 @@ describe('appStore offline hydration, outbox flush & deep links', () => {
     await clearCredentials()
     appStore.isOnline = false
     appStore.isPaired = false
+    appStore.isFlushingOutbox = false
     appStore.deviceToken = ''
     appStore.entries = []
     appStore.transactions = []
@@ -149,5 +150,139 @@ describe('appStore offline hydration, outbox flush & deep links', () => {
     vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline'))
     await bootstrapApp()
     expect(appStore.entries.some((e) => e.id === 55)).toBe(true)
+  })
+
+  it('coalesces online edits to negative-ID offline entries and preserves mutations queued mid-flush', async () => {
+    const createdOffline = await saveEntryOfflineAware({
+      createPayload: {
+        type: 'life',
+        category: '',
+        title: 'Negative Draft',
+        content: 'v1',
+        occurred_at: '2026-12-03T10:00:00+08:00',
+        location: '',
+        is_private: false,
+        attachment_ids: [],
+        client_request_id: 'req-neg-1',
+      },
+    })
+
+    appStore.isPaired = true
+    appStore.isOnline = true
+
+    // While online, editing the still-negative-ID draft must coalesce into the existing PENDING_CREATE rather than crashing
+    let resolveCreate!: (entry: any) => void
+    const createSpy = vi
+      .spyOn(api, 'createEntry')
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveCreate = resolve
+          }),
+      )
+      .mockResolvedValueOnce({
+        id: 778,
+        type: 'life',
+        title: 'Concurrent Mid-Flush',
+        content: 'must survive flush',
+        occurred_at: '2026-12-03T10:05:00+08:00',
+        is_private: false,
+        attachments: [],
+      })
+
+    const res = await saveEntryOfflineAware({
+      editingId: createdOffline.entry.id,
+      updatePayload: {
+        title: 'Negative Draft v2',
+        content: 'v2',
+      },
+    })
+    expect(res.queued).toBe(true)
+    expect(appStore.outboxQueue).toHaveLength(1)
+    expect(appStore.outboxQueue[0].payload.title).toBe('Negative Draft v2')
+
+    // Enqueue a concurrent entry while createEntry is still in flight
+    const prevOnline = appStore.isOnline
+    appStore.isOnline = false
+    const concurrentFlushTx = await saveEntryOfflineAware({
+      createPayload: {
+        type: 'life',
+        category: '',
+        title: 'Concurrent Mid-Flush',
+        content: 'must survive flush',
+        occurred_at: '2026-12-03T10:05:00+08:00',
+        location: '',
+        is_private: false,
+        attachment_ids: [],
+        client_request_id: 'req-mid-1',
+      },
+    })
+    appStore.isOnline = prevOnline
+    expect(concurrentFlushTx.queued).toBe(true)
+
+    resolveCreate({
+      id: 777,
+      type: 'life',
+      title: 'Negative Draft v2',
+      content: 'v2',
+      occurred_at: '2026-12-03T10:00:00+08:00',
+      is_private: false,
+      attachments: [],
+    })
+
+    await vi.waitFor(() => {
+      expect(appStore.isFlushingOutbox).toBe(false)
+      expect(appStore.outboxQueue).toHaveLength(0)
+    })
+    expect(createSpy).toHaveBeenCalledTimes(2)
+    expect(appStore.entries.some((e) => e.id === 777)).toBe(true)
+    expect(appStore.entries.some((e) => e.id === 778)).toBe(true)
+  })
+
+  it('treats 404 on PENDING_DELETE as synced and marks 400 client rejections as needsAttention', async () => {
+    appStore.isPaired = true
+    appStore.isOnline = true
+
+    await saveOutbox([
+      {
+        id: 'ob-del-404',
+        entityType: 'entry',
+        op: 'PENDING_DELETE',
+        localId: 10,
+        serverId: 10,
+        clientRequestId: 'crid-del-404',
+        payload: {},
+        createdAt: '2026-12-03T10:00:00Z',
+        updatedAt: '2026-12-03T10:00:00Z',
+        retryCount: 0,
+      },
+      {
+        id: 'ob-bad-400',
+        entityType: 'entry',
+        op: 'PENDING_CREATE',
+        localId: -20,
+        clientRequestId: 'crid-bad-400',
+        payload: {
+          type: 'life',
+          title: 'Invalid',
+          content: '',
+          occurred_at: '2026-12-03T10:00:00+08:00',
+        },
+        createdAt: '2026-12-03T10:01:00Z',
+        updatedAt: '2026-12-03T10:01:00Z',
+        retryCount: 0,
+      },
+    ])
+    appStore.outboxQueue = await loadOutbox()
+
+    vi.spyOn(api, 'deleteEntry').mockRejectedValue(new ApiError('Not found', 404, 404))
+    vi.spyOn(api, 'createEntry').mockRejectedValue(new ApiError('Bad payload', 400, 400))
+
+    await flushOutbox()
+
+    expect(appStore.outboxQueue).toHaveLength(1)
+    expect(appStore.outboxQueue[0].id).toBe('ob-bad-400')
+    expect(appStore.outboxQueue[0].needsAttention).toBe(true)
+    expect(appStore.outboxQueue[0].lastError).toBe('Bad payload')
   })
 })

@@ -10,6 +10,7 @@ use tauri::{Emitter, Manager, State};
 use tauri_plugin_deep_link::DeepLinkExt;
 
 const DEFAULT_HUB_URL: &str = "https://leaf.starryheavens.uk";
+static CREDENTIALS_IO_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct StoredCredentials {
@@ -88,6 +89,7 @@ fn write_secure_json(path: &PathBuf, content: &[u8]) -> Result<(), String> {
 }
 
 fn load_credentials_blocking(app: &tauri::AppHandle) -> Result<StoredCredentials, String> {
+    let _guard = CREDENTIALS_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = storage_dir(app)?;
     let creds_path = dir.join("credentials.json");
     let hub_path = dir.join("hub_config.json");
@@ -123,6 +125,7 @@ async fn load_credentials(app: tauri::AppHandle) -> Result<StoredCredentials, St
 }
 
 fn save_credentials_blocking(app: &tauri::AppHandle, creds: StoredCredentials) -> Result<(), String> {
+    let _guard = CREDENTIALS_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let dir = storage_dir(app)?;
     let creds_path = dir.join("credentials.json");
     let hub_path = dir.join("hub_config.json");
@@ -158,6 +161,7 @@ async fn save_credentials(app: tauri::AppHandle, creds: StoredCredentials) -> Re
 #[tauri::command]
 async fn clear_credentials(app: tauri::AppHandle) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let _guard = CREDENTIALS_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = storage_dir(&app)?;
         let creds_path = dir.join("credentials.json");
         let empty = StoredCredentials::default();
@@ -221,9 +225,34 @@ fn get_app_version(app: tauri::AppHandle) -> String {
     app.package_info().version.to_string()
 }
 
-fn is_allowed_release_url(url: &str) -> bool {
-    url.starts_with("https://github.com/Losse-Leaf/MacOS/releases/download/")
-        || url.starts_with("https://objects.githubusercontent.com/")
+#[tauri::command]
+fn get_system_arch() -> String {
+    std::env::consts::ARCH.to_string()
+}
+
+fn is_allowed_release_url(raw: &str) -> bool {
+    let Ok(parsed) = tauri::Url::parse(raw.trim()) else {
+        return false;
+    };
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.host_str().is_none()
+    {
+        return false;
+    }
+    if parsed
+        .path_segments()
+        .map(|mut segs| segs.any(|s| s == ".."))
+        .unwrap_or(false)
+    {
+        return false;
+    }
+    match parsed.host_str().unwrap_or_default() {
+        "github.com" => parsed.path().starts_with("/Losse-Leaf/MacOS/releases/download/"),
+        "objects.githubusercontent.com" | "release-assets.githubusercontent.com" => true,
+        _ => false,
+    }
 }
 
 fn normalize_sha256_hex(raw: &str) -> Option<String> {
@@ -572,6 +601,7 @@ pub fn run() {
             get_device_hostname,
             get_pending_deep_links,
             get_app_version,
+            get_system_arch,
             perform_app_update,
             desktop_shell::get_desktop_prefs,
             desktop_shell::set_close_to_tray,
@@ -594,7 +624,12 @@ mod tests {
         assert!(is_allowed_release_url(
             "https://objects.githubusercontent.com/github-production-release-asset/123"
         ));
+        assert!(is_allowed_release_url(
+            "https://release-assets.githubusercontent.com/github-production-release-asset/123"
+        ));
         assert!(!is_allowed_release_url("http://github.com/Losse-Leaf/MacOS/releases/download/x.zip"));
+        assert!(!is_allowed_release_url("https://github.com/Losse-Leaf/MacOS/releases/download/../../evil/evil.zip"));
+        assert!(!is_allowed_release_url("https://user@github.com/Losse-Leaf/MacOS/releases/download/x.zip"));
         assert!(!is_allowed_release_url("https://evil.example.com/LooseLeaf.zip"));
     }
 

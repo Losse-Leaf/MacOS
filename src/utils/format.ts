@@ -352,7 +352,10 @@ export function parseOccurredDate(raw?: string | null): ParsedBeijingDate {
     dotDateTime: `${dotDate} ${time}`,
     timestamp: d.getTime(),
   }
-  if (parsedDateMemo.size > 1500) parsedDateMemo.clear()
+  if (parsedDateMemo.size >= 1500) {
+    const oldestKey = parsedDateMemo.keys().next().value
+    if (oldestKey !== undefined) parsedDateMemo.delete(oldestKey)
+  }
   parsedDateMemo.set(text, result)
   return result
 }

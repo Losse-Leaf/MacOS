@@ -116,12 +116,24 @@ fn apply_saved_geometry(app: &AppHandle, geom: &WindowGeometry) {
         return;
     };
     if let (Some(w), Some(h)) = (geom.width, geom.height) {
-        if w >= 760 && h >= 520 && w <= 6000 && h <= 4000 {
+        if (760..=6000).contains(&w) && (520..=4000).contains(&h) {
             let _ = win.set_size(PhysicalSize::new(w, h));
         }
     }
     if let (Some(x), Some(y)) = (geom.x, geom.y) {
-        if (-4000..=8000).contains(&x) && (-2000..=5000).contains(&y) {
+        let on_connected_monitor = win
+            .available_monitors()
+            .map(|monitors| {
+                monitors.into_iter().any(|m| {
+                    let pos = m.position();
+                    let size = m.size();
+                    let mx2 = pos.x + size.width as i32;
+                    let my2 = pos.y + size.height as i32;
+                    x >= pos.x - 100 && x < mx2 - 80 && y >= pos.y - 40 && y < my2 - 80
+                })
+            })
+            .unwrap_or(false);
+        if on_connected_monitor {
             let _ = win.set_position(PhysicalPosition::new(x, y));
         }
     }
@@ -151,15 +163,11 @@ fn build_app_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 
     let file_submenu = SubmenuBuilder::new(app, "文件")
         .item(
-            &MenuItemBuilder::with_id("new_entry", "新建散页")
+            &MenuItemBuilder::with_id("new_entry", "新建")
                 .accelerator("CmdOrCtrl+N")
                 .build(app)?,
         )
-        .item(
-            &MenuItemBuilder::with_id("quick_capture", "速记")
-                .accelerator("CmdOrCtrl+Shift+L")
-                .build(app)?,
-        )
+        .item(&MenuItemBuilder::with_id("quick_capture", "速记 (⌘⇧L)").build(app)?)
         .item(
             &MenuItemBuilder::with_id("new_ledger", "记一笔")
                 .accelerator("CmdOrCtrl+Shift+T")
@@ -279,7 +287,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         });
 
     if let Some(icon) = app.default_window_icon().cloned() {
-        builder = builder.icon(icon);
+        builder = builder.icon(icon).icon_as_template(cfg!(target_os = "macos"));
     }
 
     builder.build(app)?;
@@ -305,7 +313,7 @@ pub fn setup_desktop_shell(app: &tauri::App) -> Result<(), Box<dyn std::error::E
 
     app.on_menu_event(|app_handle, event| match event.id().as_ref() {
         "open_settings" => emit_menu_action(app_handle, "open-settings"),
-        "new_entry" => emit_menu_action(app_handle, "new-entry"),
+        "new_entry" => emit_menu_action(app_handle, "primary-create"),
         "quick_capture" => {
             summon_main_window(app_handle);
             let _ = app_handle.emit("open-quick-capture", ());
@@ -315,7 +323,10 @@ pub fn setup_desktop_shell(app: &tauri::App) -> Result<(), Box<dyn std::error::E
             let _ = app_handle.emit("open-quick-ledger", ());
         }
         "sync_now" => emit_menu_action(app_handle, "sync-now"),
-        "close_window" => emit_menu_action(app_handle, "close-window"),
+        "close_window" => {
+            // 关闭窗口不再预先拉起已隐藏窗口，只在当前可见或弹窗开启时通知前端执行关闭
+            let _ = app_handle.emit("menu-action", "close-window");
+        }
         "space_overview" => emit_menu_action(app_handle, "space-overview"),
         "space_stream" => emit_menu_action(app_handle, "space-stream"),
         "space_ledger" => emit_menu_action(app_handle, "space-ledger"),

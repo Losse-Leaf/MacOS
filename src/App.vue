@@ -1,20 +1,30 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { AlertTriangle, CheckCircle2, PanelLeftOpen, RefreshCw, X } from 'lucide-vue-next'
 import ConfirmDialog from './components/ConfirmDialog.vue'
-import GlobalSearchDialog from './components/GlobalSearchDialog.vue'
-import LedgerWorkspace from './components/LedgerWorkspace.vue'
-import LightboxDialog from './components/LightboxDialog.vue'
-import NewEntryDialog from './components/NewEntryDialog.vue'
 import OverviewDashboard from './components/OverviewDashboard.vue'
 import PairingGate from './components/PairingGate.vue'
-import ResolveWishDialog from './components/ResolveWishDialog.vue'
-import SettingsView from './components/SettingsView.vue'
 import SidebarNav from './components/SidebarNav.vue'
-import StreamWorkspace from './components/StreamWorkspace.vue'
-import TransactionDialog from './components/TransactionDialog.vue'
-import WishDialog from './components/WishDialog.vue'
-import WishlistWorkspace from './components/WishlistWorkspace.vue'
+
+const GlobalSearchDialog = defineAsyncComponent(() => import('./components/GlobalSearchDialog.vue'))
+const LedgerWorkspace = defineAsyncComponent(() => import('./components/LedgerWorkspace.vue'))
+const LightboxDialog = defineAsyncComponent(() => import('./components/LightboxDialog.vue'))
+const NewEntryDialog = defineAsyncComponent(() => import('./components/NewEntryDialog.vue'))
+const ResolveWishDialog = defineAsyncComponent(() => import('./components/ResolveWishDialog.vue'))
+const SettingsView = defineAsyncComponent(() => import('./components/SettingsView.vue'))
+const StreamWorkspace = defineAsyncComponent(() => import('./components/StreamWorkspace.vue'))
+const TransactionDialog = defineAsyncComponent(() => import('./components/TransactionDialog.vue'))
+const WishDialog = defineAsyncComponent(() => import('./components/WishDialog.vue'))
+const WishlistWorkspace = defineAsyncComponent(() => import('./components/WishlistWorkspace.vue'))
+const CreditChannelsDialog = defineAsyncComponent(
+  () => import('./components/ledger/CreditChannelsDialog.vue'),
+)
+const CategoryManagerDialog = defineAsyncComponent(
+  () => import('./components/ledger/CategoryManagerDialog.vue'),
+)
+const OutboxInspectorDialog = defineAsyncComponent(
+  () => import('./components/OutboxInspectorDialog.vue'),
+)
 import {
   appStore,
   bootstrapApp,
@@ -94,6 +104,9 @@ function handleNativeMenuAction(action: string) {
     case 'open-settings':
     case 'space-settings':
       selectSpace('settings')
+      break
+    case 'primary-create':
+      triggerPrimaryCreate()
       break
     case 'new-entry':
       appStore.showNewEntryModal = true
@@ -345,6 +358,9 @@ onBeforeUnmount(() => {
     <ResolveWishDialog />
     <GlobalSearchDialog />
     <LightboxDialog />
+    <CreditChannelsDialog />
+    <CategoryManagerDialog />
+    <OutboxInspectorDialog />
     <ConfirmDialog />
 
     <!-- Toast 浮层 -->

@@ -35,53 +35,55 @@ watch(
   },
 )
 
-// ── 6 个月收支趋势几何 ──
-const SVG_W = 540
-const SVG_H = 196
-const PAD_L = 14
-const PAD_R = 14
-const PAD_T = 16
+// ── 6 个月收支趋势几何（统一坐标系：正值向上、负结余向下、左侧独立 Y 轴永不遮挡） ──
+const SVG_W = 560
+const SVG_H = 204
+const PAD_L = 52
+const PAD_R = 16
+const PAD_T = 18
 const PAD_B = 26
 const PLOT_W = SVG_W - PAD_L - PAD_R
 const PLOT_H = SVG_H - PAD_T - PAD_B
 
-const monthMaxVal = computed(() => {
-  let maxV = 100
-  for (const m of props.monthlyTrend) {
-    maxV = Math.max(maxV, m.expense, m.income)
+const monthlyScale = computed(() => {
+  const list = props.monthlyTrend
+  let maxVal = 100
+  let minVal = 0
+  for (const pt of list) {
+    maxVal = Math.max(maxVal, pt.income, pt.expense, pt.balance)
+    if (pt.balance < minVal) minVal = pt.balance
   }
-  return maxV
+  const span = Math.max(100, maxVal - minVal)
+  const yOf = (val: number) => PAD_T + ((maxVal - val) / span) * PLOT_H
+  return { maxVal, minVal, span, yOf, zeroY: yOf(0) }
 })
 
 const monthlyBars = computed(() => {
   const list = props.monthlyTrend
   if (!list.length) return []
+  const { yOf, zeroY } = monthlyScale.value
   const slotW = PLOT_W / list.length
   const barW = Math.min(18, Math.max(10, slotW * 0.24))
-  let minBal = 0
-  let maxBal = Math.max(100, monthMaxVal.value * 0.15)
-  for (const pt of list) {
-    if (pt.balance < minBal) minBal = pt.balance
-    if (pt.balance > maxBal) maxBal = pt.balance
-  }
-  const balSpan = Math.max(100, maxBal - minBal)
 
   return list.map((pt, idx) => {
     const cx = PAD_L + slotW * idx + slotW / 2
-    const incH = pt.income > 0 ? Math.max(4, (pt.income / monthMaxVal.value) * PLOT_H) : 0
-    const expH = pt.expense > 0 ? Math.max(4, (pt.expense / monthMaxVal.value) * PLOT_H) : 0
-    const balRatio = (pt.balance - minBal) / balSpan
-    const balY = PAD_T + PLOT_H * (0.88 - balRatio * 0.76)
+    const incTop = yOf(pt.income)
+    const incH = pt.income > 0 ? Math.max(4, zeroY - incTop) : 0
+    const expTop = yOf(pt.expense)
+    const expH = pt.expense > 0 ? Math.max(4, zeroY - expTop) : 0
+    const balY = yOf(pt.balance)
     return {
       ...pt,
       idx,
       cx,
+      slotX: PAD_L + slotW * idx + 4,
+      slotW: Math.max(20, slotW - 8),
       barW,
       incX: cx - barW - 2,
-      incY: PAD_T + PLOT_H - incH,
+      incY: zeroY - incH,
       incH,
       expX: cx + 2,
-      expY: PAD_T + PLOT_H - expH,
+      expY: zeroY - expH,
       expH,
       balY,
       isCurrent: pt.year === props.selectedYear && pt.month === props.selectedMonth,
@@ -105,27 +107,40 @@ const balancePath = computed(() => {
 const balanceAreaPath = computed(() => {
   const pts = monthlyBars.value
   if (pts.length < 2 || !balancePath.value) return ''
-  const baseY = (PAD_T + PLOT_H).toFixed(1)
+  const baseY = monthlyScale.value.zeroY.toFixed(1)
   return `${balancePath.value} L ${pts[pts.length - 1].cx.toFixed(1)} ${baseY} L ${pts[0].cx.toFixed(1)} ${baseY} Z`
 })
 
 function formatCompactYuanAxis(cents: number): string {
-  const yuan = cents / 100
-  if (yuan >= 10000) return `¥${(yuan / 10000).toFixed(1)}w`
-  if (yuan >= 1000) return `¥${(yuan / 1000).toFixed(1)}k`
-  return `¥${Math.round(yuan)}`
+  const sign = cents < 0 ? '-' : ''
+  const absYuan = Math.abs(cents) / 100
+  if (absYuan >= 10000) return `${sign}¥${(absYuan / 10000).toFixed(1)}w`
+  if (absYuan >= 1000) return `${sign}¥${(absYuan / 1000).toFixed(1)}k`
+  return `${sign}¥${Math.round(absYuan)}`
 }
 
-const monthlyGridTicks = computed(() =>
-  [0, 1, 2].map((idx) => {
-    const ratio = (3 - idx) / 3
-    return {
+const monthlyGridTicks = computed(() => {
+  const { maxVal, minVal, yOf } = monthlyScale.value
+  const values: number[] = [maxVal, Math.round(maxVal * 0.5), 0]
+  if (minVal < -50) {
+    values.push(minVal)
+  }
+  const seen = new Set<string>()
+  return values
+    .filter((v) => {
+      const k = formatCompactYuanAxis(v)
+      if (seen.has(k) && v !== 0) return false
+      seen.add(k)
+      return true
+    })
+    .map((value, idx) => ({
       idx,
-      y: PAD_T + (PLOT_H / 3) * idx,
-      label: formatCompactYuanAxis(monthMaxVal.value * ratio),
-    }
-  }),
-)
+      value,
+      isZero: value === 0,
+      y: yOf(value),
+      label: formatCompactYuanAxis(value),
+    }))
+})
 
 const hoveredMonthlyPopover = computed(() => {
   if (hoverMonthIdx.value === null) return null
@@ -195,36 +210,37 @@ const activeTooltipText = computed(() => {
 </script>
 
 <template>
-  <section class="bento-card p-5 flex flex-col gap-3.5 h-full">
-    <header class="flex flex-wrap items-start justify-between gap-3">
-      <div>
-        <h3 class="font-serif-editorial text-[15.5px] font-semibold text-[var(--ink-primary)] flex items-center gap-2">
-          <TrendingUp class="w-4 h-4 text-[var(--accent-warm)]" />
-          <span>{{ mode === 'monthly' ? '近 6 个月收支趋势' : `${selectedYear}年${selectedMonth}月 逐日消费脉冲` }}</span>
+  <section class="bento-card p-5 flex flex-col gap-3 h-full">
+    <header class="flex flex-col gap-1 min-w-0">
+      <div class="flex items-center justify-between gap-2 flex-nowrap">
+        <h3 class="font-serif-editorial text-[15.5px] font-semibold text-[var(--ink-primary)] flex items-center gap-2 min-w-0 truncate">
+          <TrendingUp class="w-4 h-4 text-[var(--accent-warm)] shrink-0" />
+          <span class="truncate">{{ mode === 'monthly' ? '近 6 个月收支趋势' : `${selectedYear}年${selectedMonth}月 逐日消费脉冲` }}</span>
         </h3>
-        <p class="font-mono-tabular text-[11px] text-[var(--ink-muted)] mt-0.5 min-h-[16px]">
-          {{ activeTooltipText || (mode === 'monthly' ? '点击任意月份柱条可跳至该月明细' : '点击日期柱条可筛选当日流水') }}
-        </p>
+
+        <div class="shrink-0 inline-flex items-center p-0.5 rounded-lg bg-[var(--paper-subtle)] border border-[var(--border-subtle)] text-[11.5px] whitespace-nowrap">
+          <button
+            type="button"
+            class="px-2.5 py-1 rounded-md transition-colors cursor-pointer"
+            :class="mode === 'monthly' ? 'bg-[var(--paper-elevated)] text-[var(--ink-primary)] font-medium shadow-xs' : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'"
+            @click="mode = 'monthly'"
+          >
+            近6月趋势
+          </button>
+          <button
+            type="button"
+            class="px-2.5 py-1 rounded-md transition-colors cursor-pointer"
+            :class="mode === 'daily' ? 'bg-[var(--paper-elevated)] text-[var(--ink-primary)] font-medium shadow-xs' : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'"
+            @click="mode = 'daily'"
+          >
+            本月逐日
+          </button>
+        </div>
       </div>
 
-      <div class="inline-flex items-center p-0.5 rounded-lg bg-[var(--paper-subtle)] border border-[var(--border-subtle)] text-[11.5px]">
-        <button
-          type="button"
-          class="px-2.5 py-1 rounded-md transition-colors cursor-pointer"
-          :class="mode === 'monthly' ? 'bg-[var(--paper-elevated)] text-[var(--ink-primary)] font-medium shadow-xs' : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'"
-          @click="mode = 'monthly'"
-        >
-          近6月趋势
-        </button>
-        <button
-          type="button"
-          class="px-2.5 py-1 rounded-md transition-colors cursor-pointer"
-          :class="mode === 'daily' ? 'bg-[var(--paper-elevated)] text-[var(--ink-primary)] font-medium shadow-xs' : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'"
-          @click="mode = 'daily'"
-        >
-          本月逐日
-        </button>
-      </div>
+      <p class="font-mono-tabular text-[11px] text-[var(--ink-muted)] h-[16px] leading-[16px] truncate">
+        {{ activeTooltipText || (mode === 'monthly' ? '点击任意月份柱条可跳至该月明细' : '点击日期柱条可筛选当日流水') }}
+      </p>
     </header>
 
     <Transition name="pane-glide" mode="out-in">
@@ -244,7 +260,7 @@ const activeTooltipText = computed(() => {
           </div>
         </div>
 
-        <svg :viewBox="`0 0 ${SVG_W} ${SVG_H}`" class="w-full h-[186px] overflow-visible" role="img" aria-label="近六个月收支趋势图">
+        <svg :viewBox="`0 0 ${SVG_W} ${SVG_H}`" class="w-full h-[192px] overflow-visible" role="img" aria-label="近六个月收支趋势图">
           <defs>
             <linearGradient id="cashflow-balance-area" x1="0" y1="0" x2="0" y2="1">
               <stop offset="0%" stop-color="var(--ink-primary)" stop-opacity="0.14" />
@@ -252,33 +268,42 @@ const activeTooltipText = computed(() => {
             </linearGradient>
           </defs>
 
-          <!-- 水平参考虚线 + 紧凑刻度 -->
+          <!-- 悬停高亮竖柱背景（限定在 PLOT_W 内，不侵入左侧 Y 轴留白区） -->
+          <g v-for="pt in monthlyBars" :key="`bg-${pt.key}`">
+            <rect
+              :x="pt.slotX"
+              :y="PAD_T"
+              :width="pt.slotW"
+              :height="PLOT_H"
+              rx="10"
+              :fill="hoverMonthIdx === pt.idx || pt.isCurrent ? 'var(--paper-subtle)' : 'transparent'"
+              class="cursor-pointer transition-colors duration-150"
+              @mouseenter="hoverMonthIdx = pt.idx"
+              @mouseleave="hoverMonthIdx = null"
+              @click="emit('selectMonth', pt.year, pt.month)"
+            />
+          </g>
+
+          <!-- 水平参考虚线 + 左侧独立 Y 轴刻度 -->
           <g v-for="tick in monthlyGridTicks" :key="tick.idx">
             <line
               :x1="PAD_L"
               :x2="SVG_W - PAD_R"
               :y1="tick.y"
               :y2="tick.y"
-              stroke="var(--border-subtle)"
-              stroke-dasharray="3 4"
+              :stroke="tick.isZero ? 'var(--border-divider)' : 'var(--border-subtle)'"
+              :stroke-dasharray="tick.isZero ? '4 3' : '3 4'"
             />
             <text
-              :x="SVG_W - PAD_R"
-              :y="tick.y - 3"
+              :x="PAD_L - 8"
+              :y="tick.y + 3"
               text-anchor="end"
-              fill="var(--ink-muted)"
-              class="font-mono-tabular text-[9px] opacity-75 pointer-events-none"
+              :fill="tick.isZero ? 'var(--ink-secondary)' : 'var(--ink-muted)'"
+              class="font-mono-tabular text-[9.5px] pointer-events-none"
             >
               {{ tick.label }}
             </text>
           </g>
-          <line
-            :x1="PAD_L"
-            :x2="SVG_W - PAD_R"
-            :y1="PAD_T + PLOT_H"
-            :y2="PAD_T + PLOT_H"
-            stroke="var(--border-divider)"
-          />
 
           <!-- 结余区域微光渐变 -->
           <path
@@ -288,20 +313,8 @@ const activeTooltipText = computed(() => {
             class="pointer-events-none transition-opacity duration-300"
           />
 
-          <!-- 悬停高亮竖柱背景 -->
+          <!-- 柱条与月份横轴标签 -->
           <g v-for="pt in monthlyBars" :key="pt.key">
-            <rect
-              :x="pt.cx - 32"
-              :y="PAD_T"
-              width="64"
-              :height="PLOT_H"
-              rx="10"
-              :fill="hoverMonthIdx === pt.idx || pt.isCurrent ? 'var(--paper-subtle)' : 'transparent'"
-              class="cursor-pointer transition-colors duration-150"
-              @mouseenter="hoverMonthIdx = pt.idx"
-              @mouseleave="hoverMonthIdx = null"
-              @click="emit('selectMonth', pt.year, pt.month)"
-            />
             <line
               v-if="hoverMonthIdx === pt.idx"
               :x1="pt.cx"

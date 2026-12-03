@@ -58,7 +58,10 @@ export function renderEditorialMarkdown(content?: string | null): string {
     })
     .join('')
 
-  if (markdownCache.size > 600) markdownCache.clear()
+  if (markdownCache.size >= 600) {
+    const oldestKey = markdownCache.keys().next().value
+    if (oldestKey !== undefined) markdownCache.delete(oldestKey)
+  }
   markdownCache.set(text, html)
   return html
 }

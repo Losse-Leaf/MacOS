@@ -15,8 +15,8 @@ import {
   Trash2,
   X,
 } from 'lucide-vue-next'
-import { api } from '../services/api'
 import { openExternalUrl } from '../services/credentials'
+import { usePhotoComposer } from '../composables/usePhotoComposer'
 import {
   activeStreamEntry,
   appStore,
@@ -26,9 +26,8 @@ import {
   selectSpace,
   showToast,
 } from '../stores/appStore'
-import type { Attachment, EntryCategory } from '../types/api'
+import type { EntryCategory } from '../types/api'
 import { estimateReadingStats } from '../utils/dashboardMetrics'
-import { extractPhotoExif, reverseGeocodeCoordinates } from '../utils/exifReader'
 import {
   ALL_ENTRY_CATEGORIES,
   datetimeLocalToBeijingISO,
@@ -44,14 +43,7 @@ import {
   toDatetimeLocalValue,
   VESPER_SPACE_URL,
 } from '../utils/format'
-import { compressClientImage } from '../utils/imageCompressor'
 import { renderEditorialMarkdown } from '../utils/markdown'
-
-interface StagedEditPhoto {
-  id: string
-  file: File
-  previewUrl: string
-}
 
 const isEditing = ref(false)
 const editTitle = ref('')
@@ -61,40 +53,38 @@ const editLocation = ref('')
 const editOccurredLocal = ref('')
 const editOccurredTouched = ref(false)
 const editIsPrivate = ref(false)
-const editAttachments = ref<Attachment[]>([])
-const stagedPhotos = ref<StagedEditPhoto[]>([])
-const sessionUploadedKeys = new Set<string>()
-const exifCoords = ref<{ lat: number; lon: number } | null>(null)
-const isGeocoding = ref(false)
-const isUploading = ref(false)
 const isSaving = ref(false)
 const editError = ref('')
 const isDragOver = ref(false)
 const textareaRef = ref<HTMLTextAreaElement | null>(null)
 const fileInputRef = ref<HTMLInputElement | null>(null)
 
+const {
+  attachments: editAttachments,
+  stagedPhotos,
+  exifCoords,
+  isGeocoding,
+  isUploading,
+  resetComposerMedia,
+  cleanupUncommittedUploads: cleanupSessionUploads,
+  markCommitted,
+  resolveExifLocation: resolveEditExifLocation,
+  handleFiles,
+  removeUploadedAttachment: removeEditAttachment,
+  removeStagedPhoto,
+} = usePhotoComposer({
+  occurredLocal: editOccurredLocal,
+  occurredTouched: editOccurredTouched,
+  locationInput: editLocation,
+  errorMsg: editError,
+})
+
 const entry = computed(() => activeStreamEntry.value)
 const renderedMarkdown = computed(() => (entry.value ? renderEditorialMarkdown(entry.value.content) : ''))
 
-function revokeEditStagedUrls() {
-  for (const item of stagedPhotos.value) {
-    URL.revokeObjectURL(item.previewUrl)
-  }
-  stagedPhotos.value = []
-}
-
-function cleanupSessionUploads() {
-  if (sessionUploadedKeys.size > 0) {
-    const keys = Array.from(sessionUploadedKeys)
-    sessionUploadedKeys.clear()
-    void api.cleanupUploads(keys)
-  }
-  revokeEditStagedUrls()
-}
-
 function isEditDirty(): boolean {
-  if (!isEditing.value || !entry.value) return false
-  const orig = entry.value
+  if (!isEditing.value || !editingSourceEntry.value) return false
+  const orig = editingSourceEntry.value
   const origIds = orig.attachments.map((a) => a.id).join(',')
   const currIds = editAttachments.value.map((a) => a.id).join(',')
   return (
@@ -109,10 +99,13 @@ function isEditDirty(): boolean {
   )
 }
 
+const editingSourceEntry = ref<typeof entry.value>(null)
+
 function requestCancelEdit() {
   if (!isEditing.value) return
   if (!isEditDirty()) {
     cleanupSessionUploads()
+    editingSourceEntry.value = null
     isEditing.value = false
     editError.value = ''
     return
@@ -124,6 +117,7 @@ function requestCancelEdit() {
     danger: true,
     onConfirm: () => {
       cleanupSessionUploads()
+      editingSourceEntry.value = null
       isEditing.value = false
       editError.value = ''
     },
@@ -144,9 +138,29 @@ const photoGridClass = computed(() => {
 
 watch(
   () => entry.value?.id,
-  () => {
+  (nextId, prevId) => {
+    if (!nextId || nextId === prevId) return
+    if (isEditing.value && isEditDirty() && prevId) {
+      const targetEntryId = nextId
+      appStore.selectedEntryId = prevId
+      appStore.confirmRequest = {
+        title: '切换前放弃未保存修改？',
+        message: '当前散页手稿有未保存修改，切换条目将丢弃这些改动。',
+        confirmText: '放弃并切换',
+        danger: true,
+        onConfirm: () => {
+          cleanupSessionUploads()
+          editingSourceEntry.value = null
+          isEditing.value = false
+          editError.value = ''
+          appStore.selectedEntryId = targetEntryId
+        },
+      }
+      return
+    }
     if (isEditing.value) {
       cleanupSessionUploads()
+      editingSourceEntry.value = null
       isEditing.value = false
     }
     editError.value = ''
@@ -167,9 +181,8 @@ watch(
 
 async function startEdit() {
   if (!entry.value) return
-  sessionUploadedKeys.clear()
-  revokeEditStagedUrls()
   const target = entry.value
+  editingSourceEntry.value = target
   editTitle.value = target.title
   editContent.value = target.content
   editCategory.value = normalizeCategory(target.category)
@@ -177,88 +190,11 @@ async function startEdit() {
   editOccurredLocal.value = toDatetimeLocalValue(target.occurred_at)
   editOccurredTouched.value = false
   editIsPrivate.value = target.is_private
-  editAttachments.value = [...target.attachments]
-  exifCoords.value = null
+  resetComposerMedia(target.attachments)
   editError.value = ''
   isEditing.value = true
   await nextTick()
   textareaRef.value?.focus()
-}
-
-async function resolveEditExifLocation() {
-  if (!exifCoords.value || isGeocoding.value) return
-  isGeocoding.value = true
-  try {
-    const place = await reverseGeocodeCoordinates(exifCoords.value.lat, exifCoords.value.lon)
-    if (place) {
-      editLocation.value = place
-      showToast(`已填入照片拍摄地：${place}`)
-    } else {
-      showToast('未能从坐标解析出具体地名', true)
-    }
-  } finally {
-    isGeocoding.value = false
-  }
-}
-
-async function handleFiles(files: FileList | File[]) {
-  const list = Array.from(files).filter((f) => f.type.startsWith('image/'))
-  if (!list.length) return
-  isUploading.value = true
-  editError.value = ''
-  try {
-    for (const rawFile of list) {
-      const exif = await extractPhotoExif(rawFile)
-      if (exif.occurredAt && !editOccurredTouched.value) {
-        editOccurredLocal.value = toDatetimeLocalValue(exif.occurredAt)
-      }
-      if (
-        typeof exif.latitude === 'number' &&
-        typeof exif.longitude === 'number' &&
-        !exifCoords.value
-      ) {
-        exifCoords.value = { lat: exif.latitude, lon: exif.longitude }
-      }
-
-      const compressed = await compressClientImage(rawFile)
-      if (!appStore.isOnline) {
-        stagedPhotos.value.push({
-          id: crypto.randomUUID(),
-          file: compressed,
-          previewUrl: URL.createObjectURL(compressed),
-        })
-        continue
-      }
-      try {
-        const uploaded = await api.uploadImageFile(compressed)
-        editAttachments.value.push(uploaded)
-        if (uploaded.object_key) sessionUploadedKeys.add(uploaded.object_key)
-      } catch {
-        stagedPhotos.value.push({
-          id: crypto.randomUUID(),
-          file: compressed,
-          previewUrl: URL.createObjectURL(compressed),
-        })
-      }
-    }
-  } catch (err) {
-    editError.value = err instanceof Error ? err.message : '图片上传失败'
-  } finally {
-    isUploading.value = false
-  }
-}
-
-function removeEditAttachment(idx: number) {
-  const [removed] = editAttachments.value.splice(idx, 1)
-  if (removed?.object_key && sessionUploadedKeys.has(removed.object_key)) {
-    sessionUploadedKeys.delete(removed.object_key)
-    void api.cleanupUploads([removed.object_key])
-  }
-}
-
-function removeStagedPhoto(idx: number) {
-  const [removed] = stagedPhotos.value.splice(idx, 1)
-  if (removed) URL.revokeObjectURL(removed.previewUrl)
 }
 
 function handlePaste(e: ClipboardEvent) {
@@ -311,8 +247,8 @@ async function saveEdit() {
       stagedFiles: stagedPhotos.value.map((s) => s.file),
     })
 
-    sessionUploadedKeys.clear()
-    revokeEditStagedUrls()
+    markCommitted()
+    editingSourceEntry.value = null
     isEditing.value = false
     showToast(res.queued ? '已离线暂存修改，联网后自动同步' : '已更新散页手稿')
   } catch (err) {

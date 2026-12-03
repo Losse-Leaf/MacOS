@@ -39,6 +39,7 @@ const monthGroups = computed(() =>
         day: badge.day,
         weekday: badge.weekday,
         timeOrDate: parsed.time || compactListDate(entry.occurred_at),
+        excerpt: deriveExcerpt(entry),
       }
     }),
   })),
@@ -280,10 +281,10 @@ onBeforeUnmount(() => {
             </div>
 
             <p
-              v-if="deriveExcerpt(item.entry)"
+              v-if="item.excerpt"
               class="text-[12px] text-[var(--ink-secondary)] line-clamp-2 leading-relaxed"
             >
-              {{ deriveExcerpt(item.entry) }}
+              {{ item.excerpt }}
             </p>
 
             <div class="flex items-center gap-1.5 text-[11px] text-[var(--ink-muted)] pt-0.5">

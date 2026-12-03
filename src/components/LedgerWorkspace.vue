@@ -17,6 +17,7 @@ import {
   RefreshCw,
   Search,
   Table as TableIcon,
+  Tag,
   Trash2,
   TrendingDown,
   TrendingUp,
@@ -111,6 +112,33 @@ const dailySeries = computed(() =>
 const paymentBreakdown = computed(() =>
   buildPaymentBreakdown(appStore.transactions, appStore.selectedLedgerYear, appStore.selectedLedgerMonth),
 )
+const incomeBreakdown = computed(() => {
+  const y = String(appStore.selectedLedgerYear)
+  const m = String(appStore.selectedLedgerMonth).padStart(2, '0')
+  const totals = new Map<string, number>()
+  let totalIncome = 0
+  let incomeCount = 0
+  for (const tx of appStore.transactions) {
+    if (tx.type !== 'income') continue
+    const p = parseOccurredDate(tx.occurred_at)
+    if (!p.valid || p.year !== y || p.month !== m) continue
+    const cat = tx.category || '其他'
+    totals.set(cat, (totals.get(cat) ?? 0) + tx.amount)
+    totalIncome += tx.amount
+    incomeCount += 1
+  }
+  const items =
+    totalIncome > 0
+      ? Array.from(totals.entries())
+          .sort((a, b) => b[1] - a[1])
+          .map(([category, cents]) => ({
+            category,
+            cents,
+            percent: Math.round((cents / totalIncome) * 100),
+          }))
+      : []
+  return { count: incomeCount, items }
+})
 const foreignBreakdown = computed(() =>
   buildForeignBreakdown(appStore.transactions, appStore.selectedLedgerYear, appStore.selectedLedgerMonth),
 )
@@ -197,7 +225,9 @@ const filteredTransactions = computed(() => {
 })
 
 const pagedTransactions = computed(() => filteredTransactions.value.slice(0, visibleCount.value))
-const dayGroups = computed(() => groupTransactionsByDay(pagedTransactions.value))
+const dayGroups = computed(() =>
+  appStore.ledgerDisplayMode === 'table' ? [] : groupTransactionsByDay(pagedTransactions.value),
+)
 
 watch(
   [
@@ -275,6 +305,7 @@ async function applyQuickCategory(nextCat: string) {
 }
 
 const sortedTransactions = computed(() => {
+  if (appStore.ledgerDisplayMode !== 'table') return []
   const factor = sortDir.value === 'ascending' ? 1 : -1
   return [...filteredTransactions.value].sort((a, b) => {
     if (sortField.value === 'occurred_at') {
@@ -428,6 +459,26 @@ onBeforeUnmount(() => window.removeEventListener('looseleaf-focus-filter', handl
 
         <button
           type="button"
+          class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[var(--paper-subtle)] hover:bg-[var(--paper-elevated)] border border-[var(--border-subtle)] text-[12px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition-colors cursor-pointer"
+          title="管理自定义分类与自动归类规则"
+          @click="appStore.showCategoryManagerModal = true"
+        >
+          <Tag class="w-3.5 h-3.5 text-[var(--accent-warm)]" />
+          <span>分类</span>
+        </button>
+
+        <button
+          type="button"
+          class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[var(--paper-subtle)] hover:bg-[var(--paper-elevated)] border border-[var(--border-subtle)] text-[12px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] transition-colors cursor-pointer"
+          title="管理信用分期渠道"
+          @click="appStore.showCreditChannelsModal = true"
+        >
+          <CreditCard class="w-3.5 h-3.5 text-[var(--accent-warm)]" />
+          <span>渠道</span>
+        </button>
+
+        <button
+          type="button"
           class="p-2 rounded-xl text-[var(--ink-secondary)] hover:bg-[var(--paper-subtle)] cursor-pointer"
           title="同步 (⌘R)"
           aria-label="同步"
@@ -528,7 +579,7 @@ onBeforeUnmount(() => window.removeEventListener('looseleaf-focus-filter', handl
               <div class="flex items-center justify-between gap-2">
                 <span class="text-[11.5px] text-[var(--ink-muted)]">本月收入 (CNY)</span>
                 <span class="font-mono-tabular text-[10.5px] text-[var(--ink-muted)]">
-                  {{ appStore.transactionSummary.count }} 笔流水
+                  {{ incomeBreakdown.count }} 笔入账 · 共 {{ appStore.transactionSummary.count }} 笔
                 </span>
               </div>
               <div class="font-mono-tabular text-[28px] font-semibold tracking-tight text-[var(--accent-moss)]">
@@ -536,13 +587,13 @@ onBeforeUnmount(() => window.removeEventListener('looseleaf-focus-filter', handl
               </div>
               <div class="flex items-center gap-1.5 overflow-hidden">
                 <span
-                  v-for="pm in paymentBreakdown.slice(0, 3)"
-                  :key="pm.method"
+                  v-for="inc in incomeBreakdown.items.slice(0, 3)"
+                  :key="inc.category"
                   class="px-1.5 py-0.5 rounded bg-[var(--paper-subtle)] text-[10.5px] text-[var(--ink-secondary)] font-mono-tabular truncate"
                 >
-                  {{ pm.method }} {{ pm.percent }}%
+                  {{ inc.category }} {{ inc.percent }}%
                 </span>
-                <span v-if="!paymentBreakdown.length" class="text-[11px] text-[var(--ink-muted)]">暂无渠道分布</span>
+                <span v-if="!incomeBreakdown.items.length" class="text-[11px] text-[var(--ink-muted)]">本月暂无入账</span>
               </div>
             </article>
 

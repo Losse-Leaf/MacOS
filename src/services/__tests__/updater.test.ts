@@ -1,7 +1,15 @@
-import { describe, expect, it } from 'vitest'
-import { compareSemver, parseChecksumText, parseReleaseInfo } from '../updater'
+import { afterEach, describe, expect, it } from 'vitest'
+import {
+  compareSemver,
+  parseChecksumText,
+  parseReleaseInfo,
+  setUpdaterArchHintForTest,
+} from '../updater'
 
 describe('macOS updater helpers', () => {
+  afterEach(() => {
+    setUpdaterArchHintForTest(null)
+  })
   it('compares semantic versions accurately', () => {
     expect(compareSemver('4.2.0', '4.1.0')).toBe(1)
     expect(compareSemver('v4.2.0', '4.2.0')).toBe(0)
@@ -54,5 +62,26 @@ describe('macOS updater helpers', () => {
       '4.2.0',
     )
     expect(upToDate).toEqual({ update: null, missingAsset: false })
+  })
+
+  it('selects x86_64 release asset when system arch hint is x86_64', () => {
+    setUpdaterArchHintForTest('x86_64')
+    const parsed = parseReleaseInfo(
+      {
+        tag_name: 'v4.9.0',
+        assets: [
+          {
+            name: 'LooseLeaf-v4.9.0-arm64.zip',
+            browser_download_url: 'https://github.com/Losse-Leaf/MacOS/releases/download/v4.9.0/LooseLeaf-v4.9.0-arm64.zip',
+          },
+          {
+            name: 'LooseLeaf-v4.9.0-x86_64.zip',
+            browser_download_url: 'https://github.com/Losse-Leaf/MacOS/releases/download/v4.9.0/LooseLeaf-v4.9.0-x86_64.zip',
+          },
+        ],
+      },
+      '4.8.0',
+    )
+    expect(parsed.update?.assetName).toBe('LooseLeaf-v4.9.0-x86_64.zip')
   })
 })

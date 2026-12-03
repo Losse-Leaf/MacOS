@@ -199,8 +199,16 @@ function themeLabel(mode: ThemeMode): string {
       v-if="!appStore.isOnline || appStore.outboxQueue.length > 0"
       type="button"
       class="mt-2 px-3 py-2 rounded-xl bg-[var(--accent-warm-soft)]/70 border border-[var(--accent-warm)]/30 text-left flex items-center justify-between gap-2 text-[11.5px] cursor-pointer hover:bg-[var(--accent-warm-soft)] transition-colors"
-      :title="appStore.outboxQueue.some((e) => e.lastError) ? '部分离线暂存同步失败，点击重试' : '点击立即同步离线暂存记录'"
-      @click="flushOutbox()"
+      :title="
+        appStore.outboxQueue.some((e) => e.lastError || e.needsAttention)
+          ? '存在同步失败或需处理的离线记录，点击查看详情'
+          : '点击查看待同步队列或立即同步'
+      "
+      @click="
+        appStore.outboxQueue.some((e) => e.lastError || e.needsAttention) || !appStore.isOnline
+          ? (appStore.showOutboxModal = true)
+          : flushOutbox()
+      "
     >
       <div class="min-w-0 flex items-center gap-2">
         <span

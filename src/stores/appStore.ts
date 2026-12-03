@@ -24,6 +24,8 @@ import type {
   AnnualAlmanacSummary,
   Attachment,
   CategoryOption,
+  CategoryRule,
+  CategoryScope,
   CreateEntryPayload,
   CreateTransactionPayload,
   CreateWishPayload,
@@ -128,6 +130,7 @@ export const appStore = reactive({
   installmentPlans: shallowRef<InstallmentPlanSummary[]>([]),
   wishes: shallowRef<Wish[]>([]),
   categoryItems: [] as CategoryOption[],
+  categoryRules: shallowRef<CategoryRule[]>([]),
   expenseCategories: [...DEFAULT_EXPENSE_CATS],
   incomeCategories: [...DEFAULT_INCOME_CATS],
   paymentMethods: [...DEFAULT_PAYMENTS],
@@ -174,6 +177,9 @@ export const appStore = reactive({
   transactionModal: { open: false, editing: null as Transaction | null },
   wishModal: { open: false, editing: null as Wish | null },
   resolveWishTarget: null as Wish | null,
+  showOutboxModal: false,
+  showCreditChannelsModal: false,
+  showCategoryManagerModal: false,
 })
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null
@@ -775,7 +781,11 @@ export async function bootstrapApp() {
       appStore.isOnline = false
     })
     window.addEventListener('focus', () => {
-      if (appStore.isPaired && appStore.outboxQueue.length > 0 && appStore.isOnline) {
+      if (
+        appStore.isPaired &&
+        appStore.isOnline &&
+        appStore.outboxQueue.some((e) => !e.needsAttention)
+      ) {
         void flushOutbox()
       }
     })
@@ -797,8 +807,7 @@ export async function bootstrapApp() {
     }
     void Promise.all([
       refreshSessionSilent(),
-      flushOutbox(),
-      refreshAll(true),
+      flushOutbox().then(() => refreshAll(true)),
     ])
   }
 }
@@ -944,7 +953,9 @@ export async function refreshAll(silent = false) {
         pending.entries,
       )
       entriesCursor = advanceCursor(entriesCursor, entriesRes.value.cursor)
-      mediaUrlsRefreshedAt = Date.now()
+      if (!entriesSince) {
+        mediaUrlsRefreshedAt = Date.now()
+      }
     }
     if (txRes.status === 'fulfilled') {
       appStore.transactions = mergeSyncedTransactions(
@@ -1101,7 +1112,11 @@ export async function refreshEntriesDomain(silent = true) {
       pending.entries,
     )
     entriesCursor = advanceCursor(entriesCursor, entriesRes.value.cursor)
-    mediaUrlsRefreshedAt = Date.now()
+    if (!since) {
+      mediaUrlsRefreshedAt = Date.now()
+    } else {
+      void refreshExpiredMediaUrls(false)
+    }
     schedulePersistSnapshot()
   }
   if (statsRes.status === 'fulfilled') appStore.stats = statsRes.value
@@ -1272,6 +1287,12 @@ export async function saveEntryOfflineAware(params: {
     return applyLocalAndQueue()
   }
 
+  if (editingId && editingId < 0) {
+    const res = await applyLocalAndQueue()
+    void flushOutbox()
+    return res
+  }
+
   try {
     const uploaded = await stageUploadFiles(stagedBlobs)
     const extraIds = uploaded.map((a) => a.id)
@@ -1387,6 +1408,12 @@ export async function saveTransactionOfflineAware(params: {
     return applyLocalAndQueue()
   }
 
+  if (editingId && editingId < 0) {
+    const res = await applyLocalAndQueue()
+    void flushOutbox()
+    return res
+  }
+
   try {
     const saved =
       editingId && editingId > 0
@@ -1493,6 +1520,12 @@ export async function saveWishOfflineAware(params: {
     return applyLocalAndQueue()
   }
 
+  if (editingId && editingId < 0) {
+    const res = await applyLocalAndQueue()
+    void flushOutbox()
+    return res
+  }
+
   try {
     const uploaded = await stageUploadFiles(stagedBlobs)
     const extraIds = uploaded.map((a) => a.id)
@@ -1553,94 +1586,153 @@ export async function deleteWishOfflineAware(wish: Wish): Promise<{ queued: bool
   }
 }
 
-export async function flushOutbox(): Promise<void> {
+function patchLiveOutboxEvent(
+  eventId: string,
+  updater: (ev: OutboxEvent) => OutboxEvent | null,
+): void {
+  const idx = appStore.outboxQueue.findIndex((item) => item.id === eventId)
+  if (idx === -1) return
+  const next = [...appStore.outboxQueue]
+  const updated = updater(next[idx])
+  if (updated === null) {
+    next.splice(idx, 1)
+  } else {
+    next[idx] = updated
+  }
+  appStore.outboxQueue = next
+}
+
+function isPermanentClientRejection(err: unknown): boolean {
+  return (
+    err instanceof ApiError &&
+    err.status >= 400 &&
+    err.status < 500 &&
+    err.status !== 401 &&
+    err.status !== 429
+  )
+}
+
+export async function flushOutbox(options?: { includeNeedsAttention?: boolean }): Promise<void> {
   if (!appStore.isPaired || appStore.isFlushingOutbox || !appStore.isOnline) return
   if (appStore.outboxQueue.length === 0) return
 
+  const includeAttention = Boolean(options?.includeNeedsAttention)
   appStore.isFlushingOutbox = true
   try {
-    let queue = [...appStore.outboxQueue]
     let syncedCount = 0
+    const processedIds = new Set<string>()
 
-    for (let i = 0; i < queue.length; ) {
-      const ev = queue[i]
+    while (true) {
+      const ev = appStore.outboxQueue.find(
+        (item) => !processedIds.has(item.id) && (includeAttention || !item.needsAttention),
+      )
+      if (!ev) break
+      processedIds.add(ev.id)
+
       try {
         if (ev.op === 'PENDING_DELETE') {
           if (ev.serverId && ev.serverId > 0) {
-            if (ev.entityType === 'entry') await api.deleteEntry(ev.serverId)
-            else if (ev.entityType === 'transaction') await api.deleteTransaction(ev.serverId)
-            else if (ev.entityType === 'wish') await api.deleteWish(ev.serverId)
+            try {
+              if (ev.entityType === 'entry') await api.deleteEntry(ev.serverId)
+              else if (ev.entityType === 'transaction') await api.deleteTransaction(ev.serverId)
+              else if (ev.entityType === 'wish') await api.deleteWish(ev.serverId)
+            } catch (delErr) {
+              if (!(delErr instanceof ApiError && delErr.status === 404)) {
+                throw delErr
+              }
+            }
           }
         } else {
-          // media-before-entity: 先把暂存图片上传并拿到 attachment_ids
-          const uploaded = await stageUploadFiles(ev.stagedFiles)
-          const uploadedIds = uploaded.map((a) => a.id)
+          // media-before-entity: 先把暂存图片上传并立即把拿到的 attachment_ids 持久化回 Outbox，防止重试时重复上传 R2
+          let uploadedIds: number[] = []
+          if (ev.stagedFiles?.length) {
+            const uploaded = await stageUploadFiles(ev.stagedFiles)
+            uploadedIds = uploaded.map((a) => a.id)
+            if (uploadedIds.length > 0) {
+              const prevIds = Array.isArray(ev.payload.attachment_ids)
+                ? (ev.payload.attachment_ids as number[])
+                : []
+              const mergedIds = Array.from(new Set([...prevIds, ...uploadedIds]))
+              patchLiveOutboxEvent(ev.id, (cur) => ({
+                ...cur,
+                payload: {
+                  ...cur.payload,
+                  attachment_ids: mergedIds,
+                  ...(cur.op === 'PENDING_UPDATE' ? { clear_attachments: false } : {}),
+                },
+                stagedFiles: undefined,
+                updatedAt: new Date().toISOString(),
+              }))
+              await saveOutbox(appStore.outboxQueue)
+            }
+          }
 
-          if (ev.entityType === 'entry') {
-            if (ev.op === 'PENDING_CREATE') {
-              const p = ev.payload as unknown as CreateEntryPayload
+          const latestEv = appStore.outboxQueue.find((item) => item.id === ev.id) ?? ev
+
+          if (latestEv.entityType === 'entry') {
+            if (latestEv.op === 'PENDING_CREATE') {
+              const p = latestEv.payload as unknown as CreateEntryPayload
               const created = await api.createEntry({
                 ...p,
-                attachment_ids: [...(p.attachment_ids ?? []), ...uploadedIds],
-                client_request_id: ev.clientRequestId,
+                attachment_ids: Array.from(new Set([...(p.attachment_ids ?? []), ...uploadedIds])),
+                client_request_id: latestEv.clientRequestId,
               })
               appStore.entries = sortEntriesDesc([
                 created,
-                ...appStore.entries.filter((e) => e.id !== ev.localId && e.id !== created.id),
+                ...appStore.entries.filter((e) => e.id !== latestEv.localId && e.id !== created.id),
               ])
-              if (appStore.selectedEntryId === ev.localId) {
+              if (appStore.selectedEntryId === latestEv.localId) {
                 appStore.selectedEntryId = created.id
               }
-            } else if (ev.serverId) {
-              const p = ev.payload as unknown as UpdateEntryPayload
-              const updated = await api.updateEntry(ev.serverId, {
+            } else if (latestEv.serverId) {
+              const p = latestEv.payload as unknown as UpdateEntryPayload
+              const mergedIds = Array.from(new Set([...(p.attachment_ids ?? []), ...uploadedIds]))
+              const updated = await api.updateEntry(latestEv.serverId, {
                 ...p,
-                attachment_ids: uploadedIds.length
-                  ? [...(p.attachment_ids ?? []), ...uploadedIds]
-                  : p.attachment_ids,
+                attachment_ids: mergedIds.length ? mergedIds : p.attachment_ids,
                 clear_attachments: uploadedIds.length ? false : p.clear_attachments,
               })
               appStore.entries = sortEntriesDesc(
                 appStore.entries.map((e) => (e.id === updated.id ? updated : e)),
               )
             }
-          } else if (ev.entityType === 'transaction') {
-            const p = ev.payload as unknown as CreateTransactionPayload
-            if (ev.op === 'PENDING_CREATE') {
+          } else if (latestEv.entityType === 'transaction') {
+            const p = latestEv.payload as unknown as CreateTransactionPayload
+            if (latestEv.op === 'PENDING_CREATE') {
               const created = await api.createTransaction({
                 ...p,
-                client_request_id: ev.clientRequestId,
+                client_request_id: latestEv.clientRequestId,
               })
               appStore.transactions = sortTransactionsDesc([
                 created,
-                ...appStore.transactions.filter((t) => t.id !== ev.localId && t.id !== created.id),
+                ...appStore.transactions.filter(
+                  (t) => t.id !== latestEv.localId && t.id !== created.id,
+                ),
               ])
-            } else if (ev.serverId) {
-              const updated = await api.updateTransaction(ev.serverId, p)
+            } else if (latestEv.serverId) {
+              const updated = await api.updateTransaction(latestEv.serverId, p)
               appStore.transactions = sortTransactionsDesc(
                 appStore.transactions.map((t) => (t.id === updated.id ? updated : t)),
               )
             }
-          } else if (ev.entityType === 'wish') {
-            const p = ev.payload as unknown as CreateWishPayload
-            if (ev.op === 'PENDING_CREATE') {
+          } else if (latestEv.entityType === 'wish') {
+            const p = latestEv.payload as unknown as CreateWishPayload
+            if (latestEv.op === 'PENDING_CREATE') {
+              const mergedIds = Array.from(new Set([...(p.attachment_ids ?? []), ...uploadedIds]))
               const created = await api.createWish({
                 ...p,
-                attachment_ids: uploadedIds.length
-                  ? [...(p.attachment_ids ?? []), ...uploadedIds]
-                  : p.attachment_ids,
-                client_request_id: ev.clientRequestId,
+                attachment_ids: mergedIds.length ? mergedIds : p.attachment_ids,
+                client_request_id: latestEv.clientRequestId,
               })
               appStore.wishes = sortWishesDesc([
                 created,
-                ...appStore.wishes.filter((w) => w.id !== ev.localId && w.id !== created.id),
+                ...appStore.wishes.filter((w) => w.id !== latestEv.localId && w.id !== created.id),
               ])
-            } else if (ev.serverId) {
-              const updated = await api.updateWish(ev.serverId, {
+            } else if (latestEv.serverId) {
+              const mergedIds = Array.from(new Set([...(p.attachment_ids ?? []), ...uploadedIds]))
+              const updated = await api.updateWish(latestEv.serverId, {
                 ...p,
-                attachment_ids: uploadedIds.length
-                  ? [...(p.attachment_ids ?? []), ...uploadedIds]
-                  : p.attachment_ids,
+                attachment_ids: mergedIds.length ? mergedIds : p.attachment_ids,
               })
               appStore.wishes = sortWishesDesc(
                 appStore.wishes.map((w) => (w.id === updated.id ? updated : w)),
@@ -1649,23 +1741,22 @@ export async function flushOutbox(): Promise<void> {
           }
         }
 
-        queue.splice(i, 1)
+        patchLiveOutboxEvent(ev.id, () => null)
         syncedCount += 1
-        appStore.outboxQueue = [...queue]
         await saveOutbox(appStore.outboxQueue)
       } catch (err) {
         const msg = err instanceof Error ? err.message : '离线变更同步失败'
-        queue[i] = {
-          ...ev,
-          retryCount: ev.retryCount + 1,
+        const permanent = isPermanentClientRejection(err)
+        patchLiveOutboxEvent(ev.id, (cur) => ({
+          ...cur,
+          retryCount: cur.retryCount + 1,
           lastError: msg,
-        }
-        appStore.outboxQueue = [...queue]
+          needsAttention: permanent ? true : cur.needsAttention,
+        }))
         await saveOutbox(appStore.outboxQueue)
         if (isLikelyOfflineError(err)) {
           break
         }
-        i += 1
       }
     }
 
@@ -1676,6 +1767,38 @@ export async function flushOutbox(): Promise<void> {
   } finally {
     appStore.isFlushingOutbox = false
   }
+}
+
+export async function retryOutboxEvent(eventId: string): Promise<void> {
+  patchLiveOutboxEvent(eventId, (cur) => ({
+    ...cur,
+    needsAttention: false,
+    lastError: undefined,
+  }))
+  await saveOutbox(appStore.outboxQueue)
+  await flushOutbox({ includeNeedsAttention: true })
+}
+
+export async function discardOutboxEvent(eventId: string): Promise<void> {
+  const target = appStore.outboxQueue.find((ev) => ev.id === eventId)
+  if (!target) return
+  patchLiveOutboxEvent(eventId, () => null)
+  await saveOutbox(appStore.outboxQueue)
+
+  if (target.op === 'PENDING_CREATE' && target.localId < 0) {
+    if (target.entityType === 'entry') {
+      appStore.entries = appStore.entries.filter((e) => e.id !== target.localId)
+      if (appStore.selectedEntryId === target.localId) {
+        appStore.selectedEntryId = appStore.entries[0]?.id ?? null
+      }
+    } else if (target.entityType === 'transaction') {
+      appStore.transactions = appStore.transactions.filter((t) => t.id !== target.localId)
+    } else if (target.entityType === 'wish') {
+      appStore.wishes = appStore.wishes.filter((w) => w.id !== target.localId)
+    }
+  }
+  schedulePersistSnapshot(true)
+  showToast('已丢弃该条待同步变更')
 }
 
 export function refreshIfStale(maxAgeMs = 20 * 60 * 1000) {
@@ -1742,6 +1865,112 @@ export async function refreshTrustedDevices() {
   } catch (err) {
     showToast(err instanceof Error ? err.message : '加载设备列表失败', true)
   }
+}
+
+export async function refreshCategoriesAndRules() {
+  const [catsRes, rulesRes] = await Promise.allSettled([
+    api.fetchCategoryDictionaries(),
+    api.fetchCategoryRules(),
+  ])
+  if (catsRes.status === 'fulfilled') {
+    const { items, byScope } = catsRes.value
+    appStore.categoryItems = items.filter(
+      (it) => !(it.scope === 'expense' && HIDDEN_EXPENSE_CATS.has(it.name)),
+    )
+    const cleanExpense = byScope.expense.filter((name) => !HIDDEN_EXPENSE_CATS.has(name))
+    if (cleanExpense.length) appStore.expenseCategories = cleanExpense
+    if (byScope.income.length) appStore.incomeCategories = byScope.income
+    if (byScope.payment.length) appStore.paymentMethods = byScope.payment
+    schedulePersistSnapshot()
+  }
+  if (rulesRes.status === 'fulfilled') {
+    appStore.categoryRules = rulesRes.value
+  }
+}
+
+export async function refreshCreditChannels() {
+  appStore.creditChannels = await api.fetchCreditChannels()
+  schedulePersistSnapshot()
+}
+
+export async function saveCreditChannelAction(params: {
+  id?: number | null
+  name: string
+  repayment_day: number
+  code?: string
+  color?: string
+}): Promise<CreditChannel> {
+  const saved = params.id
+    ? await api.updateCreditChannel(params.id, {
+        name: params.name,
+        repayment_day: params.repayment_day,
+        code: params.code,
+      })
+    : await api.createCreditChannel({
+        name: params.name,
+        repayment_day: params.repayment_day,
+        code: params.code,
+        color: params.color,
+      })
+  await refreshCreditChannels()
+  return saved
+}
+
+export async function deleteCreditChannelAction(id: number): Promise<void> {
+  await api.deleteCreditChannel(id)
+  await refreshCreditChannels()
+}
+
+export async function createCategoryOptionAction(data: {
+  scope: CategoryScope
+  name: string
+  group_name?: string
+  keywords?: string
+}): Promise<CategoryOption> {
+  const created = await api.createCategoryOption(data)
+  await refreshCategoriesAndRules()
+  return created
+}
+
+export async function updateCategoryOptionAction(
+  id: number,
+  data: {
+    name?: string
+    group_name?: string
+    keywords?: string
+    sort_order?: number
+    rename_records?: boolean
+  },
+): Promise<CategoryOption> {
+  const updated = await api.updateCategoryOption(id, data)
+  await refreshCategoriesAndRules()
+  if (data.rename_records) {
+    void refreshLedgerDomain(true)
+  }
+  return updated
+}
+
+export async function deleteCategoryOptionAction(id: number, migrateTo?: string): Promise<void> {
+  await api.deleteCategoryOption(id, migrateTo)
+  await refreshCategoriesAndRules()
+  void refreshLedgerDomain(true)
+}
+
+export async function upsertCategoryRuleAction(data: {
+  tx_type: 'expense' | 'income'
+  match_key?: string
+  display_name: string
+  category: string
+  source?: 'learned' | 'manual'
+}): Promise<CategoryRule> {
+  const saved = await api.upsertCategoryRule(data)
+  await refreshCategoriesAndRules()
+  return saved
+}
+
+export async function deleteCategoryRuleAction(id: number): Promise<void> {
+  await api.deleteCategoryRule(id)
+  await refreshCategoriesAndRules()
 }
 
 export function triggerPrimaryCreate() {
